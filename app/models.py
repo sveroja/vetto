@@ -7,6 +7,8 @@ Woche A oder B zählen halb.
 
 Eine Doppelstunde (1/2, 3/4, 5/6, 7/8) sind zwei Einträge derselben Person in
 derselben Fachgruppe und Woche. So lässt sich jede Hälfte einzeln ändern.
+
+Das Fach gehört zum Feld im Plan der Fachgruppe und gilt für alle darin.
 """
 from sqlalchemy.orm import selectinload
 
@@ -102,7 +104,6 @@ class Eintrag(db.Model):
     stunde = db.Column(db.Integer, nullable=False)  # 1-8
     woche = db.Column(db.String(1), nullable=False, default="")  # "", "A" oder "B"
     text = db.Column(db.String(60), nullable=False, default="")
-    fach = db.Column(db.String(4), nullable=False, default="", server_default="")
 
     kuk = db.relationship("Kuk", back_populates="eintraege")
     fachgruppe = db.relationship("Fachgruppe")
@@ -125,8 +126,17 @@ class Eintrag(db.Model):
         return None
 
 
+class Feld(db.Model):
+    """Fach eines Feldes. Felder ohne Fach haben keine Zeile."""
+
+    fachgruppe_id = db.Column(db.ForeignKey("fachgruppe.id"), primary_key=True)
+    tag = db.Column(db.Integer, primary_key=True, autoincrement=False)
+    stunde = db.Column(db.Integer, primary_key=True, autoincrement=False)
+    fach = db.Column(db.String(4), nullable=False)
+
+
 class Version(db.Model):
-    """Stand aller Einträge. Enthält bewusst keine Namen, nur IDs der KuK."""
+    """Stand aller Einträge und Felder. Enthält bewusst keine Namen, nur IDs der KuK."""
 
     id = db.Column(db.Integer, primary_key=True)
     beginn = db.Column(db.DateTime, nullable=False)
@@ -135,6 +145,7 @@ class Version(db.Model):
     offen = db.Column(db.Boolean, nullable=False, default=True)  # wird noch fortgeschrieben
     notiz = db.Column(db.String(100), nullable=False, default="")
     eintraege = db.Column(db.JSON, nullable=False)
+    felder = db.Column(db.JSON, nullable=False)
 
     @property
     def name(self):
@@ -146,6 +157,13 @@ def alle_kuk():
         db.select(Kuk).options(selectinload(Kuk.eintraege))
     ).all()
     return sorted(kuk, key=lambda k: (k.nachname.casefold(), k.vorname.casefold()))
+
+
+def alle_felder():
+    """{(fachgruppe_id, tag, stunde): fach}"""
+    return {
+        (f.fachgruppe_id, f.tag, f.stunde): f.fach for f in db.session.scalars(db.select(Feld))
+    }
 
 
 def alle_fachgruppen():

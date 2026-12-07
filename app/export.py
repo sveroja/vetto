@@ -42,21 +42,48 @@ def _zelle(wert):
     return f"'{wert}" if wert[:1] in ("=", "+", "-", "@", "\t", "\r") else wert
 
 
-def als_csv(eintraege):
+def _fach(e, felder):
+    return felder.get((e.fachgruppe_id, e.tag, e.stunde), "")
+
+
+def _csv(zeilen):
     puffer = io.StringIO()
     # Semikolon und BOM, damit deutsches Excel Spalten und Umlaute erkennt
     schreiber = csv.writer(puffer, delimiter=";", lineterminator="\r\n")
     schreiber.writerow(
         ["Fachgruppe", "Tag", "Stunde", "Woche", "Kürzel", "Nachname", "Vorname", "Fach", "Text"]
     )
-    for e in eintraege:
-        schreiber.writerow([
-            "fix" if e.ist_fix else _zelle(e.fachgruppe.name),
-            TAGE[e.tag], e.stunde, WOCHEN[e.woche],
-            _zelle(e.kuk.kuerzel), _zelle(e.kuk.nachname), _zelle(e.kuk.vorname),
-            FAECHER[e.fach] if e.fach else "", _zelle(e.text),
-        ])
+    schreiber.writerows(zeilen)
     return puffer.getvalue().encode("utf-8-sig")
+
+
+def _csv_zeile(e, felder):
+    fach = _fach(e, felder)
+    return [
+        "fix" if e.ist_fix else _zelle(e.fachgruppe.name),
+        TAGE[e.tag], e.stunde, WOCHEN[e.woche],
+        _zelle(e.kuk.kuerzel), _zelle(e.kuk.nachname), _zelle(e.kuk.vorname),
+        FAECHER[fach] if fach else "", _zelle(e.text),
+    ]
+
+
+def kuk_csv(eintraege, felder):
+    return _csv(_csv_zeile(e, felder) for e in eintraege)
+
+
+def uebersicht_csv(fachgruppen, eintraege, felder):
+    """Felder mit Fach, aber ohne KuK, stehen mit leerem Namen in der Liste."""
+    namen = {fg.id: fg.name for fg in fachgruppen}
+    zeilen = [((e.fachgruppe_id, e.tag, e.stunde), _csv_zeile(e, felder)) for e in eintraege]
+    besetzt = {feld for feld, _ in zeilen}
+    for feld, fach in felder.items():
+        if feld not in besetzt:
+            fg, tag, stunde = feld
+            zeilen.append(
+                (feld, [_zelle(namen[fg]), TAGE[tag], stunde, "", "", "", "", FAECHER[fach], ""])
+            )
+    zeilen.sort(key=lambda z: z[0])
+    return _csv(zeile for _, zeile in zeilen)
 
 
 # --- PDF ------------------------------------------------------------------
@@ -67,44 +94,46 @@ def _stil(groesse, **optionen):
     )
 
 
-def _kaertchen(e, inhalt, breite, groesse):
-    flaeche, schrift = FARBEN[e.fach]
+def _kaertchen(inhalt, breite, groesse, farben):
+    flaeche, schrift = farben
     return Table(
         [[Paragraph(inhalt, _stil(groesse, textColor=schrift))]], colWidths=[breite],
         style=[
             ("BACKGROUND", (0, 0), (-1, -1), flaeche),
-            ("BOX", (0, 0), (-1, -1), 0.8, white),
+            ("BOX", (0, 0), (-1, -1), 0.8, HexColor("#c5ced6")),
             ("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 2),
             ("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
         ],
     )
 
 
-def _raster(eintraege, beschriftung, breite, hoehe, groesse):
-    """Tabelle Mo-Fr, 1.-8. Stunde."""
+def _raster(eintraege, beschriftung, farben, breite, hoehe, groesse, hintergrund=()):
+    """Tabelle Mo-Fr, 1.-8. Stunde. hintergrund: (tag, stunde, fach) je gefärbtem Feld."""
     links = 7 * mm
     spalte = (breite - links) / len(TAGE)
     kopf = _stil(groesse, alignment=1, textColor=GRAU)
     zeilen = [[""] + [Paragraph(f"<b>{t}</b>", kopf) for t in TAGE]]
     for stunde in STUNDEN:
         zeilen.append([Paragraph(f"<b>{stunde}</b>", kopf)] + [
-            [_kaertchen(e, beschriftung(e), spalte - 2, groesse)
+            [_kaertchen(beschriftung(e), spalte - 4, groesse, farben(e))
              for e in eintraege if (e.tag, e.stunde) == (tag, stunde)]
             for tag in range(len(TAGE))
         ])
     kopfhoehe = groesse * 1.25 + 4
-    mindesthoehe = (hoehe - kopfhoehe) / len(STUNDEN)
+    mindesthoehe = (hoehe - kopfhoehe) / len(STUNDEN) - 4  # ohne Innenabstand
     # Unsichtbarer Abstandhalter gibt leeren Zeilen ihre Höhe, volle dürfen wachsen
     for zeile in zeilen[1:]:
         zeile.append(Spacer(0, mindesthoehe))
     return Table(
         zeilen, colWidths=[links] + [spalte] * len(TAGE) + [0],
         style=[
+            ("BACKGROUND", (tag + 1, stunde), (tag + 1, stunde), FARBEN[fach][0])
+            for tag, stunde, fach in hintergrund
+        ] + [
             ("GRID", (1, 1), (-2, -1), 0.5, LINIE),
             ("VALIGN", (0, 0), (-1, -1), "TOP"), ("VALIGN", (0, 0), (0, -1), "MIDDLE"),
             ("LEFTPADDING", (0, 0), (-1, -1), 1), ("RIGHTPADDING", (0, 0), (-1, -1), 1),
-            ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-            ("BOTTOMPADDING", (0, 0), (-1, 0), 3),
+            ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
         ],
     )
 
@@ -143,10 +172,10 @@ def _text_uebersicht(e):
     return f"<b>{escape(e.kuk.kuerzel)}</b>{woche} {escape(e.text)}"
 
 
-def _text_person(e):
+def _text_person(e, fach):
     kopf = "fix" if e.ist_fix else escape(e.fachgruppe.name)
     woche = f", {WOCHEN[e.woche]}" if e.woche else ""
-    details = " · ".join(t for t in (FAECHER[e.fach] if e.fach else "", escape(e.text)) if t)
+    details = " · ".join(t for t in (FAECHER[fach] if fach else "", escape(e.text)) if t)
     return f"<b>{kopf}</b>{woche}" + (f"<br/>{details}" if details else "")
 
 
@@ -157,11 +186,17 @@ def _canvas(titel):
     return puffer, c
 
 
-def uebersicht_pdf(fachgruppen, eintraege, stand):
+def uebersicht_pdf(fachgruppen, eintraege, felder, stand):
     """Seite 1: alle Fachgruppen. Danach jede Fachgruppe groß auf einer Seite."""
     puffer, c = _canvas("Stundenplan Übersicht")
     je_gruppe = [(fg, [e for e in eintraege if e.fachgruppe_id == fg.id]) for fg in fachgruppen]
     innen = SEITE[0] - 2 * RAND
+
+    def raster(fg, gruppe, breite, hoehe, groesse):
+        # Das Fach färbt das ganze Feld, die Personen stehen weiß darauf.
+        hintergrund = [(t, s, fach) for (fg_id, t, s), fach in felder.items() if fg_id == fg.id]
+        return _raster(gruppe, _text_uebersicht, lambda e: (white, HexColor("#1d2b38")),
+                       breite, hoehe, groesse, hintergrund)
 
     oben = _seitenkopf(c, "Stundenplan Übersicht", stand)
     abstand = 5 * mm
@@ -175,7 +210,7 @@ def uebersicht_pdf(fachgruppen, eintraege, stand):
                    ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 1)],
         )
         _einpassen(
-            c, [titel, _raster(gruppe, _text_uebersicht, breite, hoehe - 16, 6.5)],
+            c, [titel, raster(fg, gruppe, breite, hoehe - 16, 6.5)],
             RAND + (nr % 2) * (breite + abstand), oben - (nr // 2) * (hoehe + abstand),
             breite, hoehe,
         )
@@ -184,19 +219,22 @@ def uebersicht_pdf(fachgruppen, eintraege, stand):
     for fg, gruppe in je_gruppe:
         oben = _seitenkopf(c, fg.name, stand)
         hoehe = oben - RAND
-        _einpassen(c, [_raster(gruppe, _text_uebersicht, innen, hoehe - 2, 9)],
+        _einpassen(c, [raster(fg, gruppe, innen, hoehe - 2, 9)],
                    RAND, oben, innen, hoehe)
         c.showPage()
     c.save()
     return puffer.getvalue()
 
 
-def kuk_pdf(kuk, eintraege, unterzeile):
+def kuk_pdf(kuk, eintraege, felder, unterzeile):
     puffer, c = _canvas(f"Stundenplan {kuk.name}")
     oben = _seitenkopf(c, f"{kuk.name} ({kuk.kuerzel})", unterzeile)
     innen, hoehe = SEITE[0] - 2 * RAND, oben - RAND
-    _einpassen(c, [_raster(eintraege, _text_person, innen, hoehe - 2, 9)],
-               RAND, oben, innen, hoehe)
+    plan = _raster(
+        eintraege, lambda e: _text_person(e, _fach(e, felder)),
+        lambda e: FARBEN[_fach(e, felder)], innen, hoehe - 2, 9,
+    )
+    _einpassen(c, [plan], RAND, oben, innen, hoehe)
     c.showPage()
     c.save()
     return puffer.getvalue()

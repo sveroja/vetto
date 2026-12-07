@@ -35,6 +35,8 @@ def create_app(instance_dir=None, **config) -> Flask:
         SESSION_COOKIE_SAMESITE="Lax",
         # Die Übersicht bleibt beim Planen lange offen: Token nicht ablaufen lassen.
         WTF_CSRF_TIME_LIMIT=None,
+        BACKUP_DIR="",
+        BACKUP_ANZAHL=30,
     )
     app.config.update(config)
 
@@ -44,6 +46,7 @@ def create_app(instance_dir=None, **config) -> Flask:
     from . import migration, models, versionen
     from .cli import register_cli
     from .routes import bp
+    from .sicherung import Sicherung
 
     app.register_blueprint(bp)
     register_cli(app)
@@ -53,6 +56,10 @@ def create_app(instance_dir=None, **config) -> Flask:
         db.create_all()
         models.fachgruppen_anlegen()
         versionen.erste_version_anlegen()
+
+    sicherung = app.extensions["sicherung"] = Sicherung(
+        instance_dir, app.config["BACKUP_DIR"], max(1, app.config["BACKUP_ANZAHL"])
+    )
 
     @app.template_filter("stunden")
     def stunden_filter(wert):
@@ -67,6 +74,7 @@ def create_app(instance_dir=None, **config) -> Flask:
             "nav_kuk": models.alle_kuk(),
             "wochen": models.WOCHEN,
             "faecher": models.FAECHER,
+            "sicherung": sicherung,
         }
 
     @app.after_request

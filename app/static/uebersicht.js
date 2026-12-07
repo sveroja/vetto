@@ -8,6 +8,7 @@ const nurLesen = Boolean(planDaten.dataset.nurLesen); // alte Version ansehen
 let plan = JSON.parse(planDaten.textContent);
 let gezogen = null; // { kuk_id, eintrag_id?, partner_id?, woche? } während des Ziehens
 let offen = null; // Eintrag im Dialog
+let offenesFeld = null; // Feld im Dialog: { fachgruppe_id, tag, stunde }
 
 const pool = document.getElementById("pool");
 const poolListe = document.getElementById("pool-liste");
@@ -16,6 +17,9 @@ const modalEl = document.getElementById("eintrag-modal");
 const modal = new bootstrap.Modal(modalEl);
 const formular = document.getElementById("eintrag-form");
 const doppelBox = document.getElementById("eintrag-doppel");
+const feldModal = new bootstrap.Modal(document.getElementById("feld-modal"));
+const feldFormular = document.getElementById("feld-form");
+const feldDoppelBox = document.getElementById("feld-doppel");
 const textfeld = document.getElementById("eintrag-text");
 const meldung = new bootstrap.Toast(document.getElementById("meldung"));
 
@@ -34,6 +38,15 @@ const partnerStunde = (s) => (s % 2 ? s + 1 : s - 1);
 const partnerVon = (e) => plan.eintraege.find((p) =>
   p.kuk_id === e.kuk_id && p.fachgruppe_id === e.fachgruppe_id &&
   p.woche === e.woche && p.tag === e.tag && p.stunde === partnerStunde(e.stunde));
+
+const fachVon = ({ fachgruppe_id, tag, stunde }) => plan.felder.find((f) =>
+  f.fachgruppe_id === fachgruppe_id && f.tag === tag && f.stunde === stunde)?.fach ?? "";
+
+const andereHaelfte = (feld) => ({ ...feld, stunde: partnerStunde(feld.stunde) });
+
+const feldVon = (z) => ({
+  fachgruppe_id: +z.dataset.fachgruppe, tag: +z.dataset.tag, stunde: +z.dataset.stunde,
+});
 
 const zahl = (n) => n.toLocaleString("de-DE");
 
@@ -81,14 +94,16 @@ function zeichnen() {
   }));
 
   for (const z of zellen) {
-    const { fachgruppe, tag, stunde } = z.dataset;
-    const hier = plan.eintraege.filter((e) =>
-      e.fachgruppe_id === +fachgruppe && e.tag === +tag && e.stunde === +stunde)
+    const feld = feldVon(z);
+    const fach = fachVon(feld);
+    z.className = fach ? `zelle fach-${fach}` : "zelle";
+    const hier = plan.eintraege.filter((e) => e.fachgruppe_id === feld.fachgruppe_id &&
+      e.tag === feld.tag && e.stunde === feld.stunde)
       .sort((a, b) => a.woche.localeCompare(b.woche));
     z.replaceChildren(...hier.map((e) => {
       const k = kukNachId.get(e.kuk_id);
       // div statt button: Firefox kann Buttons nicht ziehen.
-      const chip = el("div", `chip fach-${e.fach || "ohne"}`);
+      const chip = el("div", "chip");
       const anzahl = zahl(inGruppe.get(`${k.id}-${e.fachgruppe_id}`));
       chip.title = `${k.name}${e.text ? " – " + e.text : ""}${e.woche ? ", Woche " + e.woche : ""} (${anzahl} Std. in dieser Fachgruppe, ${zahl(k.rest)} frei)`;
       chip.append(el("strong", "", k.kuerzel));
@@ -215,9 +230,7 @@ function ablageziel(element, erlaubt, markieren, ablegen) {
 for (const z of zellen) {
   // Belegte Termine lehnt der Server ab und nennt dabei den Grund.
   ablageziel(z, () => true, () => zielfelder(z), ({ kuk_id, eintrag_id }) => {
-    const ziel = {
-      fachgruppe_id: +z.dataset.fachgruppe, tag: +z.dataset.tag, stunde: +z.dataset.stunde,
-    };
+    const ziel = feldVon(z);
     if (eintrag_id) aendern("PATCH", `/api/eintraege/${eintrag_id}`, { ...ziel, doppelstunde: true });
     else aendern("POST", "/api/eintraege", { kuk_id, ...ziel });
   });
@@ -233,13 +246,13 @@ function dialogOeffnen(eintrag, kuk) {
   document.getElementById("eintrag-titel").textContent = `${kuk.name} (${kuk.kuerzel}), ${eintrag.stunde}. Stunde`;
   document.getElementById("eintrag-link").href = kuk.url;
   textfeld.value = eintrag.text;
-  auswaehlen(formular, "fach", eintrag.fach);
+  auswaehlen(formular, "fach", fachVon(eintrag));
   auswaehlen(formular, "woche", eintrag.woche);
   // Bei unterschiedlichem Inhalt nicht vorauswählen, sonst würde er überschrieben.
   const partner = partnerVon(eintrag);
   document.getElementById("eintrag-doppel-zeile").hidden = !partner;
   doppelBox.checked = Boolean(partner) && partner.text === eintrag.text &&
-    partner.fach === eintrag.fach;
+    fachVon(partner) === fachVon(eintrag);
   modal.show();
 }
 modalEl.addEventListener("shown.bs.modal", () => textfeld.focus());
@@ -255,6 +268,32 @@ formular.addEventListener("submit", async (ev) => {
 document.getElementById("eintrag-loeschen").addEventListener("click", async () => {
   const url = `/api/eintraege/${offen.id}?doppelstunde=${doppelBox.checked ? 1 : 0}`;
   if (await aendern("DELETE", url)) modal.hide();
+});
+
+function feldDialogOeffnen(z) {
+  offenesFeld = feldVon(z);
+  const gruppe = z.closest("section").querySelector("h2").textContent;
+  const tag = z.closest("table").tHead.rows[0].cells[z.cellIndex].textContent;
+  document.getElementById("feld-titel").textContent = `${gruppe}: ${tag}, ${offenesFeld.stunde}. Stunde`;
+  const fach = fachVon(offenesFeld);
+  auswaehlen(feldFormular, "fach", fach);
+  // Bei verschiedenen Fächern nicht vorauswählen, sonst würde eins überschrieben.
+  feldDoppelBox.checked = fachVon(andereHaelfte(offenesFeld)) === fach;
+  feldModal.show();
+}
+if (!nurLesen) {
+  for (const z of zellen) {
+    z.addEventListener("click", (ev) => {
+      if (!ev.target.closest(".chip")) feldDialogOeffnen(z);
+    });
+  }
+}
+feldFormular.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const daten = {
+    ...offenesFeld, fach: feldFormular.elements.fach.value, doppelstunde: feldDoppelBox.checked,
+  };
+  if (await aendern("PUT", "/api/felder", daten)) feldModal.hide();
 });
 
 document.body.classList.toggle("nur-lesen", nurLesen);

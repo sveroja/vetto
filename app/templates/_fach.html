@@ -1,0 +1,12 @@
+{# Auswahl des Fachs, gemeinsam für beide Dialoge der Übersicht #}
+{% macro fach_auswahl(prefix, titel) %}
+<fieldset>
+  <legend class="form-label fs-6 mb-1">{{ titel }}</legend>
+  {% for wert, name in faecher.items() %}
+  <div class="form-check form-check-inline">
+    <input class="form-check-input" type="radio" name="fach" id="{{ prefix }}-fach-{{ wert or 'ohne' }}" value="{{ wert }}">
+    <label class="form-check-label" for="{{ prefix }}-fach-{{ wert or 'ohne' }}">{% if wert %}<span class="legende-fach fach-{{ wert }}">{{ name }}</span>{% else %}{{ name }}{% endif %}</label>
+  </div>
+  {% endfor %}
+</fieldset>
+{% endmacro %}

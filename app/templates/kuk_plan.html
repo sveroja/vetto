@@ -39,7 +39,8 @@
             <strong>fix</strong>{% if e.woche %} <em>{{ wochen[e.woche] }}</em>{% endif %}{% if e.text %}<br>{{ e.text }}{% endif %}
           </button>
           {% else %}
-          <div class="block fach-{{ e.fach or 'ohne' }}"><strong>{{ e.fachgruppe.name }}</strong>{% if e.woche %} <em>{{ wochen[e.woche] }}</em>{% endif %}{% if e.fach or e.text %}<br>{{ [faecher[e.fach] if e.fach, e.text]|select|join(" · ") }}{% endif %}</div>
+          {% set fach = felder.get((e.fachgruppe_id, tag, s), "") %}
+          <div class="block fach-{{ fach or 'ohne' }}"><strong>{{ e.fachgruppe.name }}</strong>{% if e.woche %} <em>{{ wochen[e.woche] }}</em>{% endif %}{% if fach or e.text %}<br>{{ [faecher[fach] if fach, e.text]|select|join(" · ") }}{% endif %}</div>
           {% endif %}
           {% endfor %}
           {% set frei = kuk.freie_woche(tag, s) %}

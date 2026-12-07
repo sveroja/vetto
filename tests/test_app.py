@@ -309,18 +309,48 @@ def test_csrf_schutz(tmp_path):
         db.engine.dispose()
 
 
-def test_fach(client):
+def faecher(client):
+    return {(f["fachgruppe_id"], f["tag"], f["stunde"]): f["fach"]
+            for f in client.get("/api/plan").json["felder"]}
+
+
+def feld_setzen(client, fach, stunde=1, **extra):
+    return client.put("/api/felder", json={
+        "fachgruppe_id": 1, "tag": 0, "stunde": stunde, "fach": fach, **extra})
+
+
+def test_fach_gehoert_zum_feld(client):
+    # Auch ohne KuK setzbar
+    assert feld_setzen(client, "LF", stunde=2, doppelstunde=True).status_code == 200
+    assert faecher(client) == {(1, 0, 1): "LF", (1, 0, 2): "LF"}
     anlegen(client)
-    setzen(client)
+    anlegen(client, kuerzel="BIR")
+    setzen(client, kuk=1)
+    setzen(client, kuk=2)
+    # Über eine Person geändert gilt es für das ganze Feld und damit für alle darin
     url = f"/api/eintraege/{eintrag_id(client, 1)}"
-    plan = client.patch(url, json={"fach": "WIPO", "doppelstunde": True}).json
-    assert [e["fach"] for e in plan["eintraege"]] == ["WIPO", "WIPO"]
-    assert client.get("/kuk/1").text.count('class="block fach-WIPO"') == 2
-    # Verschieben behält das Fach
-    plan = client.patch(url, json={
-        "fachgruppe_id": 2, "tag": 1, "stunde": 1, "doppelstunde": True}).json
-    assert [e["fach"] for e in plan["eintraege"]] == ["WIPO", "WIPO"]
-    assert client.patch(url, json={"fach": "Sport"}).status_code == 400
+    client.patch(url, json={"fach": "WIPO", "doppelstunde": True})
+    for kuk in (1, 2):
+        assert client.get(f"/kuk/{kuk}").text.count('class="block fach-WIPO"') == 2
+    # Beim Verschieben einer Person bleibt das Fach im Feld
+    client.patch(url, json={"fachgruppe_id": 2, "tag": 1, "stunde": 1, "doppelstunde": True})
+    assert faecher(client) == {(1, 0, 1): "WIPO", (1, 0, 2): "WIPO"}
+    feld_setzen(client, "", stunde=2)
+    assert faecher(client) == {(1, 0, 1): "WIPO"}
+    assert feld_setzen(client, "Sport").status_code == 400
+
+
+def test_version_enthaelt_faecher(client, uhr):
+    feld_setzen(client, "EN")
+    assert version(client) == "07.12-1"
+    uhr(12, 7, 12, 0)
+    feld_setzen(client, "EN")  # unverändert
+    assert version(client) == "07.12-1"
+    feld_setzen(client, "KOM")
+    assert version(client) == "07.12-2"
+    assert client.get("/versionen/1").status_code == 200
+    client.post("/versionen/1/wiederherstellen")
+    assert faecher(client) == {(1, 0, 1): "EN"}
 
 
 def test_stundenverteilung(client):
@@ -338,39 +368,42 @@ def test_stundenverteilung(client):
     assert werte == ["2", "0", "3,5", "0", "1", "6,5", "10", "3,5"]
 
 
-def test_version_ohne_fach(client, app, uhr):
-    """Versionen von vor der Einführung der Fächer bleiben benutzbar."""
-    anlegen(client)
-    setzen(client)
+@pytest.mark.parametrize("mit_fach", [False, True])
+def test_fach_wandert_von_eintrag_ins_feld(tmp_path, mit_fach):
+    """Beide bisher veröffentlichten Stände: ohne Fach und mit Fach am Eintrag."""
+    optionen = {"instance_dir": tmp_path, "WTF_CSRF_ENABLED": False}
+    app = create_app(**optionen)
+    c = app.test_client()
+    for kuerzel in ("A", "B", "C"):
+        anlegen(c, kuerzel=kuerzel)
+    for kuk in (1, 2, 3):
+        setzen(c, kuk=kuk)
     with app.app_context():
-        v = versionen.aktuelle_version()
-        v.eintraege = [{k: w for k, w in e.items() if k != "fach"} for e in v.eintraege]
+        for befehl in ("DROP TABLE feld", "ALTER TABLE version DROP COLUMN felder"):
+            db.session.execute(db.text(befehl))
+        if mit_fach:
+            db.session.execute(db.text(
+                "ALTER TABLE eintrag ADD COLUMN fach VARCHAR(4) NOT NULL DEFAULT ''"))
+            db.session.execute(db.text(
+                "UPDATE eintrag SET fach = CASE kuk_id WHEN 1 THEN 'EN' ELSE 'LF' END WHERE stunde = 1"))
+            db.session.execute(db.text(
+                "UPDATE version SET eintraege = (SELECT json_group_array(json_object("
+                "'kuk_id', kuk_id, 'fachgruppe_id', fachgruppe_id, 'tag', tag, 'stunde', stunde,"
+                "'woche', woche, 'text', text, 'fach', fach)) FROM "
+                "(SELECT * FROM eintrag ORDER BY kuk_id, tag, stunde))"))
         db.session.commit()
-    uhr(12, 7, 12, 0)
-    client.patch(f"/api/eintraege/{eintrag_id(client, 1)}", json={"text": ""})
-    assert version(client) == "07.12-1"
-    client.patch(f"/api/eintraege/{eintrag_id(client, 1)}", json={"fach": "EN"})
-    assert version(client) == "07.12-2"
-    assert client.get("/versionen/1").status_code == 200
-    client.post("/versionen/1/wiederherstellen")
-    assert [e["fach"] for e in client.get("/api/plan").json["eintraege"]] == ["", ""]
-
-
-def test_datenbank_ohne_fach_wird_ergaenzt(tmp_path):
-    for _ in range(2):
-        app = create_app(instance_dir=tmp_path, WTF_CSRF_ENABLED=False)
-        c = app.test_client()
-        if not c.get("/api/plan").json["kuk"]:
-            anlegen(c)
-            setzen(c)
-            with app.app_context():
-                db.session.execute(db.text("ALTER TABLE eintrag DROP COLUMN fach"))
-                db.session.commit()
-        with app.app_context():
-            db.engine.dispose()
-    assert [e["fach"] for e in c.get("/api/plan").json["eintraege"]] == ["", ""]
-    with app.app_context():
         db.engine.dispose()
+    for _ in range(2):  # zweiter Start ändert nichts mehr
+        app = create_app(**optionen)
+        c = app.test_client()
+        assert faecher(c) == ({(1, 0, 1): "LF"} if mit_fach else {})  # Mehrheit
+        assert len(termine(c)) == 6
+        with app.app_context():
+            v = versionen.aktuelle_version()
+            assert v.id == 1 and "fach" not in v.eintraege[0]
+            assert (v.eintraege, v.felder) == versionen._schnappschuss()
+            db.engine.dispose()
+    assert (tmp_path / "stundenplan.db.vor-fach-im-feld.bak").exists()
 
 
 def test_export_csv(client):
@@ -378,6 +411,7 @@ def test_export_csv(client):
     setzen(client)
     client.patch(f"/api/eintraege/{eintrag_id(client, 1)}", json={
         "text": "=1+1;ü", "fach": "EN", "woche": "B"})
+    feld_setzen(client, "LF", stunde=5)
     client.post("/kuk/1/fix", data={"tag": 4, "stunde": 1, "text": "Metall"})
     antwort = client.get("/export/uebersicht.csv")
     assert "Stundenplan_Uebersicht_" in antwort.headers["Content-Disposition"]
@@ -386,6 +420,7 @@ def test_export_csv(client):
     assert zeilen[1:] == [
         'Fachgruppe 1;Mo;1;Woche B;AHO;Ahorn;Anna;Englisch;"\'=1+1;ü"',
         "Fachgruppe 1;Mo;2;jede Woche;AHO;Ahorn;Anna;;",
+        "Fachgruppe 1;Mo;5;;;;;Lernfeld;",
     ]
     person = client.get("/export/kuk/1.csv").data.decode("utf-8-sig").splitlines()
     assert len(person) == 4 and person[3] == "fix;Fr;1;jede Woche;AHO;Ahorn;Anna;;Metall"
@@ -405,3 +440,69 @@ def test_export_pdf(client):
         assert antwort.status_code == 200 and antwort.data.startswith(b"%PDF")
     assert client.get("/export/kuk/99.pdf").status_code == 404
     assert client.get("/export/uebersicht.exe").status_code == 404
+
+
+@pytest.fixture
+def mit_sicherung(tmp_path):
+    ordner = tmp_path / "nas"
+    ordner.mkdir()
+    app = create_app(instance_dir=tmp_path / "instance", WTF_CSRF_ENABLED=False,
+                     BACKUP_DIR=str(ordner), BACKUP_ANZAHL=2)
+    yield app.test_client(), app.extensions["sicherung"], ordner
+    with app.app_context():
+        db.engine.dispose()
+
+
+def dateien(ordner):
+    return sorted(d.name for d in ordner.iterdir())
+
+
+def test_sicherung(mit_sicherung, monkeypatch):
+    client, sicherung, ordner = mit_sicherung
+
+    def tag(nr):
+        monkeypatch.setattr("app.sicherung.jetzt", lambda: datetime(2026, 12, nr, 10, 0))
+
+    tag(7)
+    sicherung.sichern()
+    assert dateien(ordner) == []  # leere Datenbank wird nicht gesichert
+    anlegen(client)
+    (ordner / "fremd.db").write_text("x")
+    for nr in (7, 8, 9):
+        tag(nr)
+        setzen(client, tag=nr - 7)
+        sicherung.sichern()
+    assert dateien(ordner) == ["fremd.db", "vetto_2026-12-08.db", "vetto_2026-12-09.db"]
+    con = sqlite3.connect(ordner / "vetto_2026-12-09.db")
+    assert con.execute("SELECT count(*) FROM eintrag").fetchone() == (6,)
+    con.close()
+    # Ohne Änderung keine neue Datei
+    tag(10)
+    sicherung.sichern()
+    assert len(dateien(ordner)) == 3
+    assert not list(sicherung.instance_dir.glob("*.tmp"))
+
+
+def test_sicherung_meldet_fehler_und_erholt_sich(mit_sicherung):
+    client, sicherung, ordner = mit_sicherung
+    anlegen(client)
+    weg = ordner.rename(ordner.with_name("weg"))
+    client.post("/einstellungen/sichern")
+    assert "Die Sicherungskopie klappt gerade nicht" in client.get("/").text
+    assert not ordner.exists()
+    weg.rename(ordner)
+    client.post("/einstellungen/sichern")
+    assert "klappt gerade nicht" not in client.get("/").text
+    assert len(dateien(ordner)) == 1
+
+
+def test_sicherung_nimmt_umstellungskopien_mit(mit_sicherung):
+    _, sicherung, ordner = mit_sicherung
+    (sicherung.instance_dir / "stundenplan.db.vor-woche-ab.bak").write_text("alt")
+    sicherung.sichern()
+    assert dateien(ordner) == ["stundenplan.db.vor-woche-ab.bak"]
+
+
+def test_ohne_sicherungsordner(client):
+    assert "Nicht eingerichtet" in client.get("/einstellungen").text
+    assert client.post("/einstellungen/sichern").status_code == 302

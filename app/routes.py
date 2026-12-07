@@ -1,7 +1,8 @@
 from collections import Counter
 
 from flask import (
-    Blueprint, Response, flash, jsonify, redirect, render_template, request, url_for,
+    Blueprint, Response, current_app, flash, jsonify, redirect, render_template, request,
+    url_for,
 )
 from sqlalchemy.exc import IntegrityError
 from werkzeug.utils import secure_filename
@@ -9,8 +10,8 @@ from werkzeug.utils import secure_filename
 from . import export, versionen
 from .extensions import db
 from .models import (
-    FAECHER, STUNDEN, TAGE, WOCHEN, Eintrag, Fachgruppe, Kuk, Version,
-    alle_fachgruppen, alle_kuk, partner_stunde,
+    FAECHER, STUNDEN, TAGE, WOCHEN, Eintrag, Fachgruppe, Feld, Kuk, Version,
+    alle_fachgruppen, alle_felder, alle_kuk, partner_stunde,
 )
 
 bp = Blueprint("main", __name__)
@@ -31,7 +32,8 @@ class Eingabefehler(Exception):
 def _schreibsperre():
     """Änderungen laufen nacheinander: Zwischen Konfliktprüfung und Speichern
     kann niemand anderes denselben Termin belegen."""
-    if request.method not in ("GET", "HEAD", "OPTIONS"):
+    if (request.method not in ("GET", "HEAD", "OPTIONS")
+            and request.endpoint != "main.jetzt_sichern"):
         db.session.execute(db.text("BEGIN IMMEDIATE"))
 
 
@@ -72,6 +74,16 @@ def _fach(daten):
     if fach not in FAECHER:
         raise Eingabefehler("Dieses Fach gibt es nicht.")
     return fach
+
+
+def _feld_setzen(fachgruppe, tag, stunde, fach):
+    feld = db.session.get(Feld, (fachgruppe.id, tag, stunde))
+    if feld and fach:
+        feld.fach = fach
+    elif feld:
+        db.session.delete(feld)
+    elif fach:
+        db.session.add(Feld(fachgruppe_id=fachgruppe.id, tag=tag, stunde=stunde, fach=fach))
 
 
 def _termin_pruefen(kuk, tag, stunde, woche, ausser=()):
@@ -135,10 +147,13 @@ def _plan(version=None):
     else:
         eintraege = [
             {"id": e.id, "kuk_id": k.id, "fachgruppe_id": e.fachgruppe_id,
-             "tag": e.tag, "stunde": e.stunde, "woche": e.woche, "text": e.text,
-             "fach": e.fach}
+             "tag": e.tag, "stunde": e.stunde, "woche": e.woche, "text": e.text}
             for k in kuk for e in k.eintraege
         ]
+    felder = version.felder if version else [
+        {"fachgruppe_id": fg, "tag": tag, "stunde": stunde, "fach": fach}
+        for (fg, tag, stunde), fach in alle_felder().items()
+    ]
     belegt = Counter()
     for e in eintraege:
         belegt[e["kuk_id"]] += 0.5 if e["woche"] else 1
@@ -150,6 +165,7 @@ def _plan(version=None):
             for k in kuk
         ],
         "eintraege": eintraege,
+        "felder": felder,
         "stand": _stand(),
     }
 
@@ -187,10 +203,11 @@ def export_uebersicht(endung):
         (e for k in alle_kuk() for e in k.eintraege if not e.ist_fix),
         key=lambda e: (e.fachgruppe_id, e.tag, e.stunde, e.kuk.kuerzel.casefold(), e.woche),
     )
+    fachgruppen, felder = alle_fachgruppen(), alle_felder()
     if endung == "csv":
-        inhalt = export.als_csv(eintraege)
+        inhalt = export.uebersicht_csv(fachgruppen, eintraege, felder)
     else:
-        inhalt = export.uebersicht_pdf(alle_fachgruppen(), eintraege, _standzeile())
+        inhalt = export.uebersicht_pdf(fachgruppen, eintraege, felder, _standzeile())
     return _download(inhalt, "Uebersicht", endung)
 
 
@@ -200,12 +217,12 @@ def export_kuk(kuk_id, endung):
     kuk = db.get_or_404(Kuk, kuk_id)
     eintraege = sorted(kuk.eintraege, key=lambda e: (e.tag, e.stunde, e.woche))
     if endung == "csv":
-        inhalt = export.als_csv(eintraege)
+        inhalt = export.kuk_csv(eintraege, alle_felder())
     else:
         werte = (("Wochenstunden", kuk.wochenstunden), ("fix", kuk.fix),
                  ("verplant", kuk.verplant), ("frei", kuk.rest))
         summen = " · ".join(f"{n}: {w:g}".replace(".", ",") for n, w in werte)
-        inhalt = export.kuk_pdf(kuk, eintraege, f"{summen} · {_standzeile()}")
+        inhalt = export.kuk_pdf(kuk, eintraege, alle_felder(), f"{summen} · {_standzeile()}")
     return _download(inhalt, kuk.kuerzel, endung)
 
 
@@ -312,7 +329,8 @@ def api_anlegen():
 
 @bp.patch("/api/eintraege/<int:eintrag_id>")
 def api_aendern(eintrag_id):
-    """Ändert Text, Fach und Woche oder verschiebt, auf Wunsch die ganze Doppelstunde."""
+    """Ändert Text und Woche oder verschiebt, auf Wunsch die ganze Doppelstunde.
+    Ein mitgeschicktes Fach gilt für das ganze Feld, also auch für andere darin."""
     e = _geplanter_eintrag(eintrag_id)
     daten = _json()
     betroffen = _mit_partner(e, daten.get("doppelstunde") is True)
@@ -336,7 +354,19 @@ def api_aendern(eintrag_id):
         if text is not None:
             b.text = text
         if fach is not None:
-            b.fach = fach
+            _feld_setzen(fg, tag, stunde, fach)
+    _speichern()
+    return jsonify(_plan())
+
+
+@bp.put("/api/felder")
+def api_feld():
+    """Setzt das Fach eines Feldes, auch wenn noch niemand darin steht."""
+    daten = _json()
+    fg, (tag, stunde), fach = _fachgruppe(daten), _termin(daten), _fach(daten)
+    _feld_setzen(fg, tag, stunde, fach)
+    if daten.get("doppelstunde") is True:
+        _feld_setzen(fg, tag, partner_stunde(stunde), fach)
     _speichern()
     return jsonify(_plan())
 
@@ -357,7 +387,7 @@ def kuk_plan(kuk_id):
     kuk = db.get_or_404(Kuk, kuk_id)
     return render_template(
         "kuk_plan.html", kuk=kuk, tage=TAGE, stunden=STUNDEN, max_text=MAX_TEXT,
-        partner_stunde=partner_stunde, stand=_stand(),
+        partner_stunde=partner_stunde, stand=_stand(), felder=alle_felder(),
     )
 
 
@@ -465,6 +495,17 @@ def kuk_loeschen(kuk_id):
     db.session.delete(kuk)
     _speichern()
     flash(f"{name} wurde gelöscht.", "success")
+    return redirect(url_for("main.einstellungen"))
+
+
+@bp.post("/einstellungen/sichern")
+def jetzt_sichern():
+    sicherung = current_app.extensions["sicherung"]
+    sicherung.sichern()
+    # Einen Fehler zeigt die Seite selbst an.
+    if sicherung.ordner and not sicherung.fehler:
+        flash("Die Sicherungskopie ist auf dem aktuellen Stand." if sicherung.zuletzt
+              else "Noch nichts zu sichern: Es gibt keine KuK.", "success")
     return redirect(url_for("main.einstellungen"))
 
 

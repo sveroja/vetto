@@ -12,7 +12,7 @@
         <button class="btn btn-primary" type="submit">Anlegen</button>
       </form>
     </div></div>
-    <div class="card"><div class="card-body">
+    <div class="card mb-4"><div class="card-body">
       <h2 class="card-title h5">Fachgruppen</h2>
       <form method="post" action="{{ url_for('main.fachgruppen_speichern') }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -22,6 +22,21 @@
         {% endfor %}
         <button class="btn btn-primary" type="submit">Speichern</button>
       </form>
+    </div></div>
+    <div class="card"><div class="card-body">
+      <h2 class="card-title h5">Sicherungskopien</h2>
+      {% if sicherung.ordner %}
+      <p class="small mb-2">
+        Ordner: <span class="text-break">{{ sicherung.ordner }}</span><br>
+        Letzte Sicherung: {{ sicherung.zuletzt.strftime("%d.%m.%Y um %H:%M Uhr") if sicherung.zuletzt else "seit dem Start noch keine" }}
+      </p>
+      <form method="post" action="{{ url_for('main.jetzt_sichern') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="btn btn-outline-secondary btn-sm" type="submit">Jetzt sichern</button>
+      </form>
+      {% else %}
+      <p class="small text-muted mb-0">Nicht eingerichtet. Den Ordner als <code>BACKUP_DIR</code> in der Datei <code>.env</code> eintragen und VETTO neu starten.</p>
+      {% endif %}
     </div></div>
   </div>
 

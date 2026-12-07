@@ -46,6 +46,11 @@
     <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Schließen"></button>
   </div>
   {% endfor %}
+  {% if sicherung.fehler %}
+  <div class="alert alert-danger py-2 d-print-none" role="alert">
+    <strong>Die Sicherungskopie klappt gerade nicht.</strong> {{ sicherung.fehler }}
+  </div>
+  {% endif %}
   {% block content %}{% endblock %}
 </main>
 

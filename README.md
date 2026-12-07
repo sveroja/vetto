@@ -11,7 +11,7 @@ python -m venv .venv
 .venv\Scripts\python run.py
 ```
 
-Danach <http://127.0.0.1:5050> öffnen. Anderer Port: vorher `$env:PORT = "5051"` setzen.
+Danach <http://127.0.0.1:5050> öffnen. Anderer Port: `PORT` in der `.env`, siehe unten.
 
 Die Datenbank wird beim ersten Start angelegt. Erfundene Beispiel-KuK (nur bei leerer Datenbank):
 
@@ -29,7 +29,8 @@ Die Datenbank wird beim ersten Start angelegt. Erfundene Beispiel-KuK (nur bei l
 - Stunden gelten jede Woche oder nur in Woche A bzw. B. A und B zählen halb, und eine Person kann
   zum selben Termin in Woche A und B verschieden eingesetzt sein. Ist nur eine der beiden Wochen
   frei, wählt das Ziehen sie automatisch.
-- Verplante Stunden können ein Fach haben (Lernfeld, Kommunikation, Englisch, WiPo), das die Farbe bestimmt.
+- Das Fach (Lernfeld, Kommunikation, Englisch, WiPo) gehört zum Feld im Plan, nicht zur Person. Es gilt
+  für alle darin, bleibt beim Verschieben von KuK stehen und lässt sich auch in leeren Feldern setzen.
 - Die Zahl an einem Eintrag im Plan sind die Stunden der Person in dieser Fachgruppe, links stehen die freien.
 - Frei = Wochenstunden − fixe Stunden − verplante Stunden. Unter 0 ist erlaubt und wird rot.
 
@@ -37,11 +38,12 @@ Die Datenbank wird beim ersten Start angelegt. Erfundene Beispiel-KuK (nur bei l
 
 Auf der Übersicht und auf jeder KuK-Seite gibt es CSV und PDF. Das CSV ist eine Liste (eine Zeile pro
 Stunde) mit Semikolon für deutsches Excel. Das PDF der Übersicht enthält erst alle Fachgruppen auf einer
-Seite, dann jede einzeln. Fixe Stunden stehen nur im Export der jeweiligen Person.
+Seite, dann jede einzeln. Felder mit Fach, aber
+ohne KuK, stehen im CSV mit leerem Namen. Fixe Stunden stehen nur im Export der jeweiligen Person.
 
 ## Versionen
 
-Jede Änderung an verplanten und fixen Stunden wird automatisch festgehalten. Nach 30 Minuten Pause
+Jede Änderung an verplanten und fixen Stunden und an den Fächern wird automatisch festgehalten. Nach 30 Minuten Pause
 oder an einem neuen Tag beginnt eine neue Version, benannt nach Tag, Monat und laufender Nummer
 (`07.12-2`). Unter „Versionen“ lassen sich alte Stände ansehen und wiederherstellen. KuK und
 Fachgruppennamen gehören nicht dazu. Versionen ersetzen kein Backup, sie liegen in derselben Datenbank.
@@ -69,10 +71,9 @@ git fetch origin
 git checkout -f -B main origin/main
 ```
 
-Starten, mit eigenem Port neben DEV:
+In der `.env` einen eigenen Port neben DEV (`PORT=5051`) und `BACKUP_DIR` eintragen, siehe unten. Dann starten:
 
 ```powershell
-$env:PORT = "5051"
 .venv\Scripts\python run.py
 ```
 
@@ -89,7 +90,33 @@ und wieder starten. In Prod nichts am Code ändern, nur pullen.
 von Updates nicht überschrieben. Ältere Datenbanken stellt die App beim Start selbst um und legt
 vorher eine Sicherungskopie in `instance/` ab.
 
-Backup: bei gestoppter App `instance/stundenplan.db` kopieren.
+## Einstellungen in der .env
+
+`.env.example` als `.env` kopieren und anpassen, danach VETTO neu starten:
+
+```powershell
+Copy-Item .env.example .env
+notepad .env
+```
+
+| Name | Bedeutung |
+|---|---|
+| `PORT` | Port, Standard 5050 (für Prod z.B. 5051) |
+| `BACKUP_DIR` | Ordner für Sicherungskopien, z.B. `\\nas\freigabe\VETTO`. Leer = keine Sicherung |
+| `BACKUP_ANZAHL` | So viele Tagessicherungen bleiben erhalten, Standard 30 |
+
+Die `.env` ist nicht im Repo. DEV und Prod dürfen nicht denselben `BACKUP_DIR` haben, sonst
+überschreiben sie sich gegenseitig.
+
+## Sicherungskopien
+
+Mit `BACKUP_DIR` sichert VETTO beim Start, nach Änderungen spätestens alle 5 Minuten und beim Beenden
+mit Strg + C. Pro Tag entsteht eine Datei `vetto_JJJJ-MM-TT.db`. Kopien, die vor einer Umstellung der
+Datenbank entstehen (`*.bak`), kommen ebenfalls dorthin. Ist der Ordner nicht erreichbar, zeigt VETTO
+auf jeder Seite einen Hinweis und versucht es weiter. Die Dateien enthalten personenbezogene Daten,
+der Ordner sollte also nur für Berechtigte zugänglich sein.
+
+Zurückspielen: VETTO beenden, die gewünschte Datei als `instance\stundenplan.db` kopieren, neu starten.
 
 Es gibt keinen Login: Wer die App im Netz erreicht, kann alles sehen und ändern. `run.py`
 lauscht deshalb nur auf dem eigenen Rechner.
