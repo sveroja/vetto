@@ -1,0 +1,13 @@
+{# Auswahl jede Woche / Woche A / Woche B, gemeinsam für beide Dialoge #}
+{% macro woche_auswahl(prefix) %}
+<fieldset class="mt-3">
+  <legend class="form-label fs-6 mb-1">Wann?</legend>
+  {% for wert, name in wochen.items() %}
+  <div class="form-check form-check-inline">
+    <input class="form-check-input" type="radio" name="woche" id="{{ prefix }}-woche-{{ wert or 'jede' }}" value="{{ wert }}">
+    <label class="form-check-label" for="{{ prefix }}-woche-{{ wert or 'jede' }}">{{ name }}</label>
+  </div>
+  {% endfor %}
+  <div class="form-text">Woche A oder B zählt halb.</div>
+</fieldset>
+{% endmacro %}

@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% from "_woche.html" import woche_auswahl with context %}
+{% set container = "container-fluid" %}
+{% block title %}{{ "Version " ~ version.name if version else "Übersicht" }}{% endblock %}
+{% block content %}
+<h1 class="visually-hidden">Übersicht der Fachgruppen</h1>
+{% if version %}
+<div class="alert alert-warning d-flex flex-wrap align-items-center gap-2 py-2">
+  <span class="me-auto">
+    Du siehst die alte <strong>Version {{ version.name }}</strong> ({{ version_zeit }}), nur zum Ansehen.
+    {% if fehlend %}{{ fehlend }} Stunden inzwischen gelöschter KuK fehlen.{% endif %}
+  </span>
+  <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.versionen_liste') }}">zurück</a>
+  <form method="post" action="{{ url_for('main.version_wiederherstellen', version_id=version.id) }}"
+        onsubmit="return confirm('Den aktuellen Plan samt fixer Stunden durch diese Version ersetzen? Der jetzige Stand bleibt als Version erhalten.');">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="btn btn-sm btn-primary" type="submit">wiederherstellen</button>
+  </form>
+</div>
+{% else %}
+<p class="stand small text-muted mb-2" id="stand"></p>
+{% endif %}
+<div class="planung">
+  <aside class="pool card" id="pool">
+    <div class="card-body p-2">
+      <h2 class="h6 mb-1">KuK</h2>
+      <p class="text-muted small mb-2">{% if version %}Freie Wochenstunden in dieser Version.{% else %}In einen Plan ziehen (setzt die Doppelstunde), zum Entfernen hierher zurückziehen. Die Zahl zeigt die freien Wochenstunden.{% endif %}</p>
+      <div id="pool-liste"></div>
+      {% if not plan.kuk %}
+      <a class="btn btn-primary btn-sm" href="{{ url_for('main.einstellungen') }}">KuK anlegen</a>
+      {% endif %}
+    </div>
+  </aside>
+
+  <div class="plaene">
+    {% for fg in fachgruppen %}
+    <section class="card fg-{{ loop.index }}">
+      <h2 class="card-header fg-kopf h6 mb-0">{{ fg.name }}</h2>
+      <table class="plan">
+        <thead><tr><th scope="col"><span class="visually-hidden">Stunde</span></th>{% for t in tage %}<th scope="col">{{ t }}</th>{% endfor %}</tr></thead>
+        <tbody>
+        {% for s in stunden %}
+          <tr>
+            <th scope="row">{{ s }}</th>
+            {% for t in tage %}<td class="zelle" data-fachgruppe="{{ fg.id }}" data-tag="{{ loop.index0 }}" data-stunde="{{ s }}"></td>{% endfor %}
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </section>
+    {% endfor %}
+  </div>
+</div>
+
+<div class="modal fade" id="eintrag-modal" tabindex="-1" aria-labelledby="eintrag-titel" aria-hidden="true">
+  <div class="modal-dialog"><form class="modal-content" id="eintrag-form">
+    <div class="modal-header">
+      <h2 class="modal-title h5" id="eintrag-titel"></h2>
+      <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Schließen"></button>
+    </div>
+    <div class="modal-body">
+      <label class="form-label" for="eintrag-text">Text (optional, z.B. Klasse, Fach, Raum)</label>
+      <input class="form-control" id="eintrag-text" maxlength="{{ max_text }}" autocomplete="off">
+      {{ woche_auswahl("eintrag") }}
+      <div class="form-check mt-2" id="eintrag-doppel-zeile">
+        <input class="form-check-input" type="checkbox" id="eintrag-doppel">
+        <label class="form-check-label" for="eintrag-doppel">ganze Doppelstunde <span class="text-muted">(Haken weg: nur diese eine Stunde ändern oder entfernen)</span></label>
+      </div>
+      <a class="d-inline-block mt-3" id="eintrag-link" href="#">Stundenplan der Person öffnen</a>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-outline-danger me-auto" id="eintrag-loeschen">Entfernen</button>
+      <button type="submit" class="btn btn-primary">Speichern</button>
+    </div>
+  </form></div>
+</div>
+
+<div class="toast-container position-fixed bottom-0 end-0 p-3">
+  <div class="toast text-bg-danger" id="meldung" role="alert" data-bs-delay="5000">
+    <div class="toast-body" id="meldung-text"></div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script type="application/json" id="plan-daten" data-nur-lesen="{{ '1' if version }}">{{ plan|tojson }}</script>
+<script src="{{ url_for('static', filename='uebersicht.js') }}"></script>
+{% endblock %}

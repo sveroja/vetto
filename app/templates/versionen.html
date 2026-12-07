@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Versionen{% endblock %}
+{% block content %}
+<h1 class="h3">Versionen</h1>
+<p class="text-muted">
+  Jede Änderung am Plan wird automatisch festgehalten. Nach 30 Minuten Pause oder an einem neuen Tag
+  beginnt eine neue Version. Der Name besteht aus Tag, Monat und laufender Nummer des Tages.
+</p>
+{% if versionen %}
+<div class="table-responsive">
+<table class="table table-striped align-middle">
+  <thead><tr><th>Version</th><th>Zuletzt bearbeitet</th><th>Hinweis</th><th class="text-end">Aktionen</th></tr></thead>
+  <tbody>
+  {% for v in versionen %}
+    <tr>
+      <td><strong>{{ v.name }}</strong>{% if loop.first %} <span class="badge text-bg-success">aktuell</span>{% endif %}</td>
+      <td>{{ zeitpunkt(v.zuletzt) }}</td>
+      <td class="text-muted">{{ v.notiz }}</td>
+      <td class="text-end">{% if not loop.first %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.version_ansehen', version_id=v.id) }}">ansehen</a>{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p>Noch keine Versionen. Die erste entsteht mit der ersten Stunde im Plan.</p>
+{% endif %}
+{% endblock %}

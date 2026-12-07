@@ -1,0 +1,153 @@
+"""Datenmodell.
+
+Ein Eintrag belegt genau eine Stunde einer Person. Mit Fachgruppe ist er im
+Fachgruppenplan verplant, ohne Fachgruppe ist er eine fixe Stunde (z.B. aus
+einer anderen Abteilung). Beides zählt gegen die Wochenstunden, Stunden nur in
+Woche A oder B zählen halb.
+
+Eine Doppelstunde (1/2, 3/4, 5/6, 7/8) sind zwei Einträge derselben Person in
+derselben Fachgruppe und Woche. So lässt sich jede Hälfte einzeln ändern.
+"""
+from sqlalchemy.orm import selectinload
+
+from .extensions import db
+
+TAGE = ["Mo", "Di", "Mi", "Do", "Fr"]
+STUNDEN = list(range(1, 9))
+WOCHEN = {"": "jede Woche", "A": "Woche A", "B": "Woche B"}
+ANZAHL_FACHGRUPPEN = 4
+
+
+def partner_stunde(stunde):
+    """Die andere Hälfte der Doppelstunde: 1<->2, 3<->4, 5<->6, 7<->8."""
+    return stunde + 1 if stunde % 2 else stunde - 1
+
+
+class Fachgruppe(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(60), nullable=False)
+
+
+class Kuk(db.Model):
+    # IDs nie wiederverwenden: sonst zeigen alte Lesezeichen und alte Versionen
+    # nach dem Löschen irgendwann auf eine andere Person.
+    __table_args__ = {"sqlite_autoincrement": True}
+
+    id = db.Column(db.Integer, primary_key=True)
+    vorname = db.Column(db.String(60), nullable=False)
+    nachname = db.Column(db.String(60), nullable=False)
+    kuerzel = db.Column(db.String(6), nullable=False, unique=True)
+    wochenstunden = db.Column(db.Float, nullable=False)
+
+    eintraege = db.relationship(
+        "Eintrag", back_populates="kuk", cascade="all, delete-orphan"
+    )
+
+    @property
+    def name(self):
+        return f"{self.vorname} {self.nachname}"
+
+    @property
+    def fix(self):
+        return sum(e.wert for e in self.eintraege if e.ist_fix)
+
+    @property
+    def verplant(self):
+        return sum(e.wert for e in self.eintraege if not e.ist_fix)
+
+    @property
+    def rest(self):
+        return self.wochenstunden - self.fix - self.verplant
+
+    def am(self, tag, stunde):
+        """Einträge zu einem Termin: keiner, einer oder je einer in Woche A und B."""
+        return sorted(
+            (e for e in self.eintraege if (e.tag, e.stunde) == (tag, stunde)),
+            key=lambda e: e.woche,
+        )
+
+    def konflikt(self, tag, stunde, woche, ausser=()):
+        """Der Eintrag, der einem Einsatz zu diesem Termin im Weg steht."""
+        for e in self.am(tag, stunde):
+            if e not in ausser and (not e.woche or not woche or e.woche == woche):
+                return e
+        return None
+
+    def freie_woche(self, tag, stunde):
+        """"" = ganz frei, "A"/"B" = nur diese Woche frei, None = belegt."""
+        for woche in WOCHEN:
+            if not self.konflikt(tag, stunde, woche):
+                return woche
+        return None
+
+
+class Eintrag(db.Model):
+    # "Jede Woche" neben "Woche A" verhindert Kuk.konflikt(), die Datenbank
+    # sichert nur gleiche Wochen ab. IDs nicht wiederverwenden: ein noch offener
+    # Tab könnte sonst einen fremden Eintrag ändern.
+    __table_args__ = (
+        db.UniqueConstraint("kuk_id", "tag", "stunde", "woche", name="uq_kuk_termin_woche"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    kuk_id = db.Column(db.ForeignKey("kuk.id"), nullable=False)
+    fachgruppe_id = db.Column(db.ForeignKey("fachgruppe.id"))  # None = fix
+    tag = db.Column(db.Integer, nullable=False)  # 0 = Montag
+    stunde = db.Column(db.Integer, nullable=False)  # 1-8
+    woche = db.Column(db.String(1), nullable=False, default="")  # "", "A" oder "B"
+    text = db.Column(db.String(60), nullable=False, default="")
+
+    kuk = db.relationship("Kuk", back_populates="eintraege")
+    fachgruppe = db.relationship("Fachgruppe")
+
+    @property
+    def ist_fix(self):
+        return self.fachgruppe_id is None
+
+    @property
+    def wert(self):
+        """Anrechnung auf die Wochenstunden."""
+        return 0.5 if self.woche else 1
+
+    @property
+    def partner(self):
+        """Die andere Hälfte der Doppelstunde, falls vorhanden."""
+        for e in self.kuk.am(self.tag, partner_stunde(self.stunde)):
+            if (e.fachgruppe_id, e.woche) == (self.fachgruppe_id, self.woche):
+                return e
+        return None
+
+
+class Version(db.Model):
+    """Stand aller Einträge. Enthält bewusst keine Namen, nur IDs der KuK."""
+
+    id = db.Column(db.Integer, primary_key=True)
+    beginn = db.Column(db.DateTime, nullable=False)
+    zuletzt = db.Column(db.DateTime, nullable=False)
+    nummer = db.Column(db.Integer, nullable=False)  # laufend pro Tag
+    offen = db.Column(db.Boolean, nullable=False, default=True)  # wird noch fortgeschrieben
+    notiz = db.Column(db.String(100), nullable=False, default="")
+    eintraege = db.Column(db.JSON, nullable=False)
+
+    @property
+    def name(self):
+        return f"{self.beginn:%d.%m}-{self.nummer}"
+
+
+def alle_kuk():
+    kuk = db.session.scalars(
+        db.select(Kuk).options(selectinload(Kuk.eintraege))
+    ).all()
+    return sorted(kuk, key=lambda k: (k.nachname.casefold(), k.vorname.casefold()))
+
+
+def alle_fachgruppen():
+    return db.session.scalars(db.select(Fachgruppe).order_by(Fachgruppe.id)).all()
+
+
+def fachgruppen_anlegen():
+    if not alle_fachgruppen():
+        for nr in range(1, ANZAHL_FACHGRUPPEN + 1):
+            db.session.add(Fachgruppe(name=f"Fachgruppe {nr}"))
+        db.session.commit()

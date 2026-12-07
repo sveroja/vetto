@@ -1,0 +1,408 @@
+from collections import Counter
+
+from flask import (
+    Blueprint, flash, jsonify, redirect, render_template, request, url_for,
+)
+from sqlalchemy.exc import IntegrityError
+
+from . import versionen
+from .extensions import db
+from .models import (
+    STUNDEN, TAGE, WOCHEN, Eintrag, Fachgruppe, Kuk, Version, alle_fachgruppen,
+    alle_kuk, partner_stunde,
+)
+
+bp = Blueprint("main", __name__)
+
+MAX_TEXT = 60
+TAGE_LANG = TAGE + ["Sa", "So"]
+
+
+class Eingabefehler(Exception):
+    def __init__(self, meldung, status=400):
+        super().__init__(meldung)
+        self.status = status
+
+
+# --- gemeinsame Logik -----------------------------------------------------
+
+@bp.before_request
+def _schreibsperre():
+    """Änderungen laufen nacheinander: Zwischen Konfliktprüfung und Speichern
+    kann niemand anderes denselben Termin belegen."""
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        db.session.execute(db.text("BEGIN IMMEDIATE"))
+
+
+def _ganzzahl(wert):
+    try:
+        return int(wert)
+    except (TypeError, ValueError):
+        raise Eingabefehler("Ungültige Eingabe.")
+
+
+def _termin(daten):
+    tag, stunde = _ganzzahl(daten.get("tag")), _ganzzahl(daten.get("stunde"))
+    if tag not in range(len(TAGE)) or stunde not in STUNDEN:
+        raise Eingabefehler("Diesen Termin gibt es nicht.")
+    return tag, stunde
+
+
+def _text(daten):
+    return str(daten.get("text") or "").strip()[:MAX_TEXT]
+
+
+def _fachgruppe(daten):
+    fg = db.session.get(Fachgruppe, _ganzzahl(daten.get("fachgruppe_id")))
+    if fg is None:
+        raise Eingabefehler("Diese Fachgruppe gibt es nicht.", 404)
+    return fg
+
+
+def _woche(daten):
+    woche = daten.get("woche") or ""
+    if woche not in WOCHEN:
+        raise Eingabefehler("Diese Woche gibt es nicht.")
+    return woche
+
+
+def _termin_pruefen(kuk, tag, stunde, woche, ausser=()):
+    e = kuk.konflikt(tag, stunde, woche, ausser)
+    if e:
+        wo = "fix" if e.ist_fix else e.fachgruppe.name
+        if e.woche:
+            wo += f", {WOCHEN[e.woche]}"
+        if e.text:
+            wo += f": {e.text}"
+        raise Eingabefehler(
+            f"{kuk.kuerzel} ist {TAGE[tag]}, {stunde}. Stunde schon belegt ({wo}).", 409
+        )
+
+
+def _eintragen(kuk, fachgruppe, tag, stunde, woche, text="", doppelstunde=True):
+    """Neuer Einsatz. Ist die andere Hälfte der Doppelstunde belegt, nur die eine."""
+    _termin_pruefen(kuk, tag, stunde, woche)
+    stunden = [stunde]
+    if doppelstunde and not kuk.konflikt(tag, partner_stunde(stunde), woche):
+        stunden.append(partner_stunde(stunde))
+    for s in stunden:
+        kuk.eintraege.append(Eintrag(
+            fachgruppe=fachgruppe, tag=tag, stunde=s, woche=woche, text=text,
+        ))
+
+
+def _mit_partner(eintrag, doppelstunde):
+    """Der Eintrag, auf Wunsch samt der anderen Hälfte der Doppelstunde."""
+    partner = eintrag.partner if doppelstunde else None
+    return [eintrag, partner] if partner else [eintrag]
+
+
+def _speichern():
+    try:
+        versionen.festhalten()
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        raise Eingabefehler("Der Termin wurde gerade anderweitig belegt.", 409)
+
+
+def _zeitpunkt(zeit):
+    return f"{TAGE_LANG[zeit.weekday()]}, {zeit:%d.%m.%Y um %H:%M} Uhr"
+
+
+def _stand():
+    version = versionen.aktuelle_version()
+    if version is None:
+        return {"version": "", "zuletzt": ""}
+    return {"version": version.name, "zuletzt": _zeitpunkt(version.zuletzt)}
+
+
+def _plan(version=None):
+    """Aktueller Plan oder der einer alten Version, passend für uebersicht.js."""
+    kuk = alle_kuk()
+    if version:
+        eintraege = [
+            {"id": nr, **e} for nr, e in enumerate(versionen.wiederherstellbar(version))
+        ]
+    else:
+        eintraege = [
+            {"id": e.id, "kuk_id": k.id, "fachgruppe_id": e.fachgruppe_id,
+             "tag": e.tag, "stunde": e.stunde, "woche": e.woche, "text": e.text}
+            for k in kuk for e in k.eintraege
+        ]
+    belegt = Counter()
+    for e in eintraege:
+        belegt[e["kuk_id"]] += 0.5 if e["woche"] else 1
+    return {
+        "kuk": [
+            {"id": k.id, "name": k.name, "kuerzel": k.kuerzel,
+             "rest": k.wochenstunden - belegt[k.id], "wochenstunden": k.wochenstunden,
+             "url": url_for("main.kuk_plan", kuk_id=k.id)}
+            for k in kuk
+        ],
+        "eintraege": eintraege,
+        "stand": _stand(),
+    }
+
+
+# --- Übersicht ------------------------------------------------------------
+
+@bp.get("/")
+def uebersicht():
+    return render_template(
+        "uebersicht.html", fachgruppen=alle_fachgruppen(), plan=_plan(),
+        tage=TAGE, stunden=STUNDEN, max_text=MAX_TEXT, version=None,
+    )
+
+
+# --- Versionen ------------------------------------------------------------
+
+@bp.get("/versionen")
+def versionen_liste():
+    alle = db.session.scalars(db.select(Version).order_by(Version.id.desc())).all()
+    return render_template("versionen.html", versionen=alle, zeitpunkt=_zeitpunkt)
+
+
+@bp.get("/versionen/<int:version_id>")
+def version_ansehen(version_id):
+    version = db.get_or_404(Version, version_id)
+    return render_template(
+        "uebersicht.html", fachgruppen=alle_fachgruppen(), plan=_plan(version),
+        tage=TAGE, stunden=STUNDEN, max_text=MAX_TEXT, version=version,
+        version_zeit=_zeitpunkt(version.zuletzt),
+        fehlend=len(version.eintraege) - len(versionen.wiederherstellbar(version)),
+    )
+
+
+@bp.post("/versionen/<int:version_id>/wiederherstellen")
+def version_wiederherstellen(version_id):
+    version = db.get_or_404(Version, version_id)
+    name = version.name
+    fehlend = versionen.wiederherstellen(version)
+    db.session.commit()
+    meldung = f"Version {name} wurde wiederhergestellt."
+    if fehlend:
+        meldung += f" {fehlend} Stunden inzwischen gelöschter KuK fehlen."
+    flash(meldung, "success")
+    return redirect(url_for("main.uebersicht"))
+
+
+# --- API für Drag and Drop (antwortet immer mit dem kompletten Plan) ------
+
+def _json():
+    daten = request.get_json(silent=True)
+    if not isinstance(daten, dict):
+        raise Eingabefehler("Ungültige Eingabe.")
+    return daten
+
+
+def _geplanter_eintrag(eintrag_id):
+    # Fixe Stunden werden nur auf der Seite der Person bearbeitet.
+    e = db.session.get(Eintrag, eintrag_id)
+    if e is None or e.ist_fix:
+        raise Eingabefehler("Der Eintrag wurde inzwischen gelöscht.", 404)
+    return e
+
+
+@bp.errorhandler(Eingabefehler)
+def _eingabefehler(fehler):
+    db.session.rollback()
+    if request.path.startswith("/api/"):
+        return jsonify(fehler=str(fehler)), fehler.status
+    flash(str(fehler), "error")
+    return redirect(_zurueck())
+
+
+def _zurueck():
+    """Seite, auf der das fehlerhafte Formular stand."""
+    if request.endpoint in ("main.fix_speichern", "main.fix_loeschen"):
+        return url_for("main.kuk_plan", **request.view_args)
+    if request.endpoint == "main.kuk_bearbeiten":
+        return request.path
+    return url_for("main.einstellungen")
+
+
+@bp.get("/api/plan")
+def api_plan():
+    return jsonify(_plan())
+
+
+@bp.post("/api/eintraege")
+def api_anlegen():
+    """Setzt die Doppelstunde. Ist zum Termin nur Woche A oder B frei, dann diese."""
+    daten = _json()
+    kuk = db.session.get(Kuk, _ganzzahl(daten.get("kuk_id")))
+    if kuk is None:
+        raise Eingabefehler("Diese Person gibt es nicht mehr.", 404)
+    fg = _fachgruppe(daten)
+    tag, stunde = _termin(daten)
+    _eintragen(kuk, fg, tag, stunde, kuk.freie_woche(tag, stunde) or "")
+    _speichern()
+    return jsonify(_plan()), 201
+
+
+@bp.patch("/api/eintraege/<int:eintrag_id>")
+def api_aendern(eintrag_id):
+    """Ändert Text und Woche oder verschiebt, auf Wunsch die ganze Doppelstunde."""
+    e = _geplanter_eintrag(eintrag_id)
+    daten = _json()
+    betroffen = _mit_partner(e, daten.get("doppelstunde") is True)
+    woche = _woche(daten) if "woche" in daten else e.woche
+    text = _text(daten) if "text" in daten else None
+    fg, tag, ziele = e.fachgruppe, e.tag, [b.stunde for b in betroffen]
+    if "tag" in daten:
+        fg = _fachgruppe(daten)
+        tag, stunde = _termin(daten)
+        if len(betroffen) == 2:
+            # Eine Doppelstunde bleibt im Raster: erste Hälfte auf 1, 3, 5 oder 7.
+            erste = min(stunde, partner_stunde(stunde))
+            ziele = [erste + (b.stunde - 1) % 2 for b in betroffen]
+        else:
+            ziele = [stunde]
+    for stunde in ziele:
+        _termin_pruefen(e.kuk, tag, stunde, woche, ausser=betroffen)
+    for b, stunde in zip(betroffen, ziele):
+        b.fachgruppe, b.tag, b.stunde, b.woche = fg, tag, stunde, woche
+        if text is not None:
+            b.text = text
+    _speichern()
+    return jsonify(_plan())
+
+
+@bp.delete("/api/eintraege/<int:eintrag_id>")
+def api_loeschen(eintrag_id):
+    e = _geplanter_eintrag(eintrag_id)
+    for b in _mit_partner(e, request.args.get("doppelstunde") == "1"):
+        db.session.delete(b)
+    _speichern()
+    return jsonify(_plan())
+
+
+# --- Plan einer Person mit fixen Stunden ----------------------------------
+
+@bp.get("/kuk/<int:kuk_id>")
+def kuk_plan(kuk_id):
+    kuk = db.get_or_404(Kuk, kuk_id)
+    return render_template(
+        "kuk_plan.html", kuk=kuk, tage=TAGE, stunden=STUNDEN, max_text=MAX_TEXT,
+        fachgruppen=alle_fachgruppen(), partner_stunde=partner_stunde, stand=_stand(),
+    )
+
+
+def _fixe_stunde(kuk):
+    e = db.session.get(Eintrag, _ganzzahl(request.form.get("eintrag_id")))
+    if e is None or e.kuk is not kuk or not e.ist_fix:
+        raise Eingabefehler("Die fixe Stunde wurde inzwischen gelöscht.", 404)
+    return e
+
+
+@bp.post("/kuk/<int:kuk_id>/fix")
+def fix_speichern(kuk_id):
+    """Fixe Stunde oder Doppelstunde anlegen, mit eintrag_id eine vorhandene ändern."""
+    kuk = db.get_or_404(Kuk, kuk_id)
+    woche, text = _woche(request.form), _text(request.form)
+    doppelstunde = "doppelstunde" in request.form
+    if request.form.get("eintrag_id"):
+        betroffen = _mit_partner(_fixe_stunde(kuk), doppelstunde)
+        for b in betroffen:
+            _termin_pruefen(kuk, b.tag, b.stunde, woche, ausser=betroffen)
+        for b in betroffen:
+            b.woche, b.text = woche, text
+    else:
+        tag, stunde = _termin(request.form)
+        _eintragen(kuk, None, tag, stunde, woche, text, doppelstunde)
+    _speichern()
+    return redirect(url_for("main.kuk_plan", kuk_id=kuk.id))
+
+
+@bp.post("/kuk/<int:kuk_id>/fix/loeschen")
+def fix_loeschen(kuk_id):
+    kuk = db.get_or_404(Kuk, kuk_id)
+    for b in _mit_partner(_fixe_stunde(kuk), "doppelstunde" in request.form):
+        db.session.delete(b)
+    _speichern()
+    return redirect(url_for("main.kuk_plan", kuk_id=kuk.id))
+
+
+# --- Einstellungen --------------------------------------------------------
+
+def _kuk_aus_formular(kuk):
+    f = request.form
+    vorname, nachname, kuerzel = (
+        f.get(feld, "").strip() for feld in ("vorname", "nachname", "kuerzel")
+    )
+    if not (vorname and nachname and kuerzel):
+        raise Eingabefehler("Bitte Vorname, Nachname und Kürzel angeben.")
+    if len(vorname) > 60 or len(nachname) > 60 or len(kuerzel) > 6:
+        raise Eingabefehler("Name oder Kürzel ist zu lang.")
+    try:
+        wochenstunden = float(f.get("wochenstunden", "").strip().replace(",", "."))
+    except ValueError:
+        raise Eingabefehler("Bitte die Wochenstunden als Zahl angeben.")
+    if not 0 <= wochenstunden <= 40:
+        raise Eingabefehler("Die Wochenstunden müssen zwischen 0 und 40 liegen.")
+    for andere in alle_kuk():
+        if andere.id != kuk.id and andere.kuerzel.casefold() == kuerzel.casefold():
+            raise Eingabefehler(
+                f"Das Kürzel {kuerzel} ist schon an {andere.name} vergeben."
+            )
+    kuk.vorname, kuk.nachname = vorname, nachname
+    kuk.kuerzel, kuk.wochenstunden = kuerzel, wochenstunden
+
+
+@bp.get("/einstellungen")
+def einstellungen():
+    return render_template(
+        "einstellungen.html", kuk_liste=alle_kuk(), fachgruppen=alle_fachgruppen()
+    )
+
+
+@bp.post("/einstellungen/kuk")
+def kuk_anlegen():
+    kuk = Kuk()
+    try:
+        _kuk_aus_formular(kuk)
+    except Eingabefehler as fehler:
+        # Seite direkt ausliefern, damit die Eingaben erhalten bleiben.
+        flash(str(fehler), "error")
+        return render_template(
+            "einstellungen.html", kuk_liste=alle_kuk(),
+            fachgruppen=alle_fachgruppen(), eingabe=request.form,
+        ), 400
+    db.session.add(kuk)
+    db.session.commit()
+    flash(f"{kuk.name} wurde angelegt.", "success")
+    return redirect(url_for("main.einstellungen"))
+
+
+@bp.route("/einstellungen/kuk/<int:kuk_id>", methods=["GET", "POST"])
+def kuk_bearbeiten(kuk_id):
+    kuk = db.get_or_404(Kuk, kuk_id)
+    if request.method == "POST":
+        _kuk_aus_formular(kuk)
+        db.session.commit()
+        flash(f"{kuk.name} wurde gespeichert.", "success")
+        return redirect(url_for("main.einstellungen"))
+    return render_template("kuk_bearbeiten.html", kuk=kuk)
+
+
+@bp.post("/einstellungen/kuk/<int:kuk_id>/loeschen")
+def kuk_loeschen(kuk_id):
+    kuk = db.get_or_404(Kuk, kuk_id)
+    name = kuk.name
+    db.session.delete(kuk)
+    _speichern()
+    flash(f"{name} wurde gelöscht.", "success")
+    return redirect(url_for("main.einstellungen"))
+
+
+@bp.post("/einstellungen/fachgruppen")
+def fachgruppen_speichern():
+    for fg in alle_fachgruppen():
+        name = request.form.get(f"name_{fg.id}", "").strip()
+        if not name or len(name) > 60:
+            raise Eingabefehler("Jede Fachgruppe braucht einen Namen (max. 60 Zeichen).")
+        fg.name = name
+    db.session.commit()
+    flash("Fachgruppen wurden gespeichert.", "success")
+    return redirect(url_for("main.einstellungen"))

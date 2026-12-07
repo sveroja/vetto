@@ -1,0 +1,14 @@
+{% macro kuk_felder(w) %}
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<div class="mb-3"><label class="form-label" for="vorname">Vorname</label>
+  <input class="form-control" id="vorname" name="vorname" maxlength="60" required value="{{ w.vorname }}"></div>
+<div class="mb-3"><label class="form-label" for="nachname">Nachname</label>
+  <input class="form-control" id="nachname" name="nachname" maxlength="60" required value="{{ w.nachname }}"></div>
+<div class="row">
+  <div class="col mb-3"><label class="form-label" for="kuerzel">Kürzel</label>
+    <input class="form-control" id="kuerzel" name="kuerzel" maxlength="6" required value="{{ w.kuerzel }}"></div>
+  <div class="col mb-3"><label class="form-label" for="wochenstunden">Wochenstunden</label>
+    <input class="form-control" id="wochenstunden" name="wochenstunden" inputmode="decimal" required
+           value="{{ w.wochenstunden|stunden if w.wochenstunden is number else w.wochenstunden }}"></div>
+</div>
+{% endmacro %}

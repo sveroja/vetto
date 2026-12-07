@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% from "_kuk_felder.html" import kuk_felder with context %}
+{% block title %}{{ kuk.name }} bearbeiten{% endblock %}
+{% block content %}
+<h1 class="h3">{{ kuk.name }} bearbeiten</h1>
+<div class="row"><div class="col-md-5">
+  <form method="post">
+    {{ kuk_felder(kuk) }}
+    <button class="btn btn-primary" type="submit">Speichern</button>
+    <a class="btn btn-outline-secondary" href="{{ url_for('main.einstellungen') }}">Abbrechen</a>
+  </form>
+</div></div>
+{% endblock %}

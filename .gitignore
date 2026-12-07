@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# Datenbank und Secret-Key (in Prod: echte KuK-Daten!)
+instance/
+
+.env
+.vscode/
+.idea/

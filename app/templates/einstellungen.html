@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% from "_kuk_felder.html" import kuk_felder with context %}
+{% block title %}Einstellungen{% endblock %}
+{% block content %}
+<h1 class="h3 mb-3">Einstellungen</h1>
+<div class="row g-4">
+  <div class="col-lg-4">
+    <div class="card mb-4"><div class="card-body">
+      <h2 class="card-title h5">KuK anlegen</h2>
+      <form method="post" action="{{ url_for('main.kuk_anlegen') }}">
+        {{ kuk_felder(eingabe|default({})) }}
+        <button class="btn btn-primary" type="submit">Anlegen</button>
+      </form>
+    </div></div>
+    <div class="card"><div class="card-body">
+      <h2 class="card-title h5">Fachgruppen</h2>
+      <form method="post" action="{{ url_for('main.fachgruppen_speichern') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        {% for fg in fachgruppen %}
+        <input class="form-control mb-2" name="name_{{ fg.id }}" maxlength="60" required
+               value="{{ fg.name }}" aria-label="Name der Fachgruppe {{ loop.index }}">
+        {% endfor %}
+        <button class="btn btn-primary" type="submit">Speichern</button>
+      </form>
+    </div></div>
+  </div>
+
+  <div class="col-lg-8">
+    <h2 class="h5">Kolleginnen und Kollegen</h2>
+    {% if kuk_liste %}
+    <div class="table-responsive">
+    <table class="table table-striped align-middle">
+      <thead><tr>
+        <th>Name</th><th>Kürzel</th><th class="text-end">Wochenstd.</th><th class="text-end">fix</th>
+        <th class="text-end">verplant</th><th class="text-end">frei</th><th class="text-end">Aktionen</th>
+      </tr></thead>
+      <tbody>
+      {% for k in kuk_liste %}
+        <tr>
+          <td><a href="{{ url_for('main.kuk_plan', kuk_id=k.id) }}">{{ k.nachname }}, {{ k.vorname }}</a></td>
+          <td>{{ k.kuerzel }}</td>
+          <td class="text-end">{{ k.wochenstunden|stunden }}</td>
+          <td class="text-end">{{ k.fix|stunden }}</td>
+          <td class="text-end">{{ k.verplant|stunden }}</td>
+          <td class="text-end {{ 'text-danger fw-bold' if k.rest < 0 }}">{{ k.rest|stunden }}</td>
+          <td class="text-end text-nowrap">
+            <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.kuk_bearbeiten', kuk_id=k.id) }}">bearbeiten</a>
+            <form method="post" class="d-inline" action="{{ url_for('main.kuk_loeschen', kuk_id=k.id) }}"
+                  data-frage="{{ k.name }} wirklich löschen? Eingetragene Stunden, die mit gelöscht werden: {{ k.eintraege|length }}"
+                  onsubmit="return confirm(this.dataset.frage);">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button class="btn btn-sm btn-outline-danger" type="submit">löschen</button>
+            </form>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% else %}
+    <p class="text-muted">Noch keine KuK angelegt.</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

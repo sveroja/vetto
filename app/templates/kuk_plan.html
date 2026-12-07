@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% from "_woche.html" import woche_auswahl with context %}
+{% block title %}{{ kuk.name }}{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+  <h1 class="h3 mb-0">{{ kuk.name }} <span class="text-muted">({{ kuk.kuerzel }})</span></h1>
+  <div class="d-print-none">
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.kuk_bearbeiten', kuk_id=kuk.id) }}">bearbeiten</a>
+    <button class="btn btn-sm btn-outline-secondary" type="button" onclick="window.print()">drucken</button>
+  </div>
+</div>
+<p>
+  Wochenstunden: <strong>{{ kuk.wochenstunden|stunden }}</strong> ·
+  fix: <strong>{{ kuk.fix|stunden }}</strong> ·
+  verplant: <strong>{{ kuk.verplant|stunden }}</strong> ·
+  frei: <strong class="{{ 'text-danger' if kuk.rest < 0 }}">{{ kuk.rest|stunden }}</strong>
+</p>
+
+{% if stand.version %}<p class="small text-muted mb-2">Version {{ stand.version }} · Plan zuletzt bearbeitet: {{ stand.zuletzt }}</p>{% endif %}
+<div class="card">
+  <table class="plan plan-person">
+    <thead><tr><th scope="col"><span class="visually-hidden">Stunde</span></th>{% for t in tage %}<th scope="col">{{ t }}</th>{% endfor %}</tr></thead>
+    <tbody>
+    {% for s in stunden %}
+      <tr>
+        <th scope="row">{{ s }}</th>
+        {% for t in tage %}
+        {% set tag = loop.index0 %}
+        <td>
+          {% for e in kuk.am(tag, s) %}
+          {% if e.ist_fix %}
+          {# Ganze Doppelstunde nur bei gleichem Text vorauswählen, damit nichts überschrieben wird. #}
+          <button type="button" class="block block-fix" data-bs-toggle="modal" data-bs-target="#fix-modal"
+                  data-eintrag="{{ e.id }}" data-tag="{{ tag }}" data-stunde="{{ s }}" data-termin="{{ t }}, {{ s }}. Stunde"
+                  data-text="{{ e.text }}" data-woche="{{ e.woche }}"
+                  data-doppel-moeglich="{{ '1' if e.partner }}" data-doppel-an="{{ '1' if e.partner and e.partner.text == e.text }}">
+            <strong>fix</strong>{% if e.woche %} <em>{{ wochen[e.woche] }}</em>{% endif %}{% if e.text %}<br>{{ e.text }}{% endif %}
+          </button>
+          {% else %}
+          <div class="block fg-{{ fachgruppen.index(e.fachgruppe) + 1 }}"><strong>{{ e.fachgruppe.name }}</strong>{% if e.woche %} <em>{{ wochen[e.woche] }}</em>{% endif %}{% if e.text %}<br>{{ e.text }}{% endif %}</div>
+          {% endif %}
+          {% endfor %}
+          {% set frei = kuk.freie_woche(tag, s) %}
+          {% if frei is not none %}
+          {% set doppel = not kuk.konflikt(tag, partner_stunde(s), frei) %}
+          <button type="button" class="block block-leer{{ ' block-klein' if frei }}" data-bs-toggle="modal" data-bs-target="#fix-modal"
+                  data-eintrag="" data-tag="{{ tag }}" data-stunde="{{ s }}" data-termin="{{ t }}, {{ s }}. Stunde"
+                  data-text="" data-woche="{{ frei }}"
+                  data-doppel-moeglich="{{ '1' if doppel }}" data-doppel-an="{{ '1' if doppel }}"
+                  aria-label="Fixe Stunde eintragen: {{ t }}, {{ s }}. Stunde{{ ', ' ~ wochen[frei] if frei }}">+{{ ' ' ~ wochen[frei] if frei }}</button>
+          {% endif %}
+        </td>
+        {% endfor %}
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+<p class="text-muted small mt-2 d-print-none">
+  Freies Feld anklicken, um eine fixe Stunde einzutragen (z.B. aus einer anderen Abteilung).
+  Farbige Felder kommen aus der <a href="{{ url_for('main.uebersicht') }}">Übersicht</a> und werden dort geändert.
+</p>
+
+<div class="modal fade" id="fix-modal" tabindex="-1" aria-labelledby="fix-titel" aria-hidden="true">
+  <div class="modal-dialog"><form class="modal-content" method="post" action="{{ url_for('main.fix_speichern', kuk_id=kuk.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="eintrag_id"><input type="hidden" name="tag"><input type="hidden" name="stunde">
+    <div class="modal-header">
+      <h2 class="modal-title h5" id="fix-titel"></h2>
+      <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Schließen"></button>
+    </div>
+    <div class="modal-body">
+      <label class="form-label" for="fix-text">Text (optional, z.B. Abteilung oder Klasse)</label>
+      <input class="form-control" id="fix-text" name="text" maxlength="{{ max_text }}" autocomplete="off">
+      {{ woche_auswahl("fix") }}
+      <div class="form-check mt-2" id="fix-doppel-zeile">
+        <input class="form-check-input" type="checkbox" id="fix-doppel" name="doppelstunde">
+        <label class="form-check-label" for="fix-doppel">ganze Doppelstunde <span class="text-muted">(Haken weg: nur diese eine Stunde ändern oder entfernen)</span></label>
+      </div>
+    </div>
+    <div class="modal-footer">
+      {# Speichern steht im DOM zuerst, damit Enter speichert und nicht löscht. #}
+      <button type="submit" class="btn btn-primary order-2">Speichern</button>
+      <button type="submit" class="btn btn-outline-danger me-auto order-1" id="fix-loeschen"
+              formaction="{{ url_for('main.fix_loeschen', kuk_id=kuk.id) }}">Entfernen</button>
+    </div>
+  </form></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+  const modal = document.getElementById("fix-modal");
+  modal.addEventListener("show.bs.modal", (ev) => {
+    const d = ev.relatedTarget.dataset;
+    const form = modal.querySelector("form");
+    form.elements.tag.value = d.tag;
+    form.elements.stunde.value = d.stunde;
+    form.elements.text.value = d.text;
+    form.elements.eintrag_id.value = d.eintrag;
+    form.elements.woche.value = d.woche;
+    form.elements.doppelstunde.checked = Boolean(d.doppelAn);
+    document.getElementById("fix-doppel-zeile").hidden = !d.doppelMoeglich;
+    document.getElementById("fix-titel").textContent = "Fixe Stunde: " + d.termin;
+    document.getElementById("fix-loeschen").hidden = !d.eintrag;
+  });
+  modal.addEventListener("shown.bs.modal", () => document.getElementById("fix-text").focus());
+</script>
+{% endblock %}

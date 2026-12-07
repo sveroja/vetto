@@ -1,0 +1,77 @@
+"""Application Factory des Stundenplantools."""
+import os
+import secrets
+from pathlib import Path
+
+from flask import Flask
+
+from .extensions import csrf, db
+
+APP_NAME = "VETTO"
+APP_LANGNAME = "Vocational Education Timetable Organizer"
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def _secret_key(instance_dir: Path) -> str:
+    """SECRET_KEY aus der Umgebung, sonst einmalig erzeugt in instance/."""
+    if os.environ.get("SECRET_KEY"):
+        return os.environ["SECRET_KEY"]
+    datei = instance_dir / "secret_key"
+    if not datei.exists():
+        datei.write_text(secrets.token_hex(32), encoding="ascii")
+    return datei.read_text(encoding="ascii")
+
+
+def create_app(instance_dir=None, **config) -> Flask:
+    # Alles Veränderliche liegt in instance/ (später das Docker-Volume).
+    instance_dir = Path(instance_dir or BASE_DIR / "instance")
+    instance_dir.mkdir(parents=True, exist_ok=True)
+
+    app = Flask(__name__, instance_path=str(instance_dir.resolve()))
+    app.config.update(
+        SECRET_KEY=_secret_key(instance_dir),
+        SQLALCHEMY_DATABASE_URI=f"sqlite:///{(instance_dir / 'stundenplan.db').resolve()}",
+        SESSION_COOKIE_SAMESITE="Lax",
+        # Die Übersicht bleibt beim Planen lange offen: Token nicht ablaufen lassen.
+        WTF_CSRF_TIME_LIMIT=None,
+    )
+    app.config.update(config)
+
+    db.init_app(app)
+    csrf.init_app(app)
+
+    from . import migration, models, versionen
+    from .cli import register_cli
+    from .routes import bp
+
+    app.register_blueprint(bp)
+    register_cli(app)
+
+    with app.app_context():
+        migration.eintrag_mit_woche()
+        db.create_all()
+        models.fachgruppen_anlegen()
+        versionen.erste_version_anlegen()
+
+    @app.template_filter("stunden")
+    def stunden_filter(wert):
+        """25.0 -> 25, 25.5 -> 25,5"""
+        return f"{wert:g}".replace(".", ",")
+
+    @app.context_processor
+    def _navigation():
+        return {
+            "app_name": APP_NAME,
+            "app_langname": APP_LANGNAME,
+            "nav_kuk": models.alle_kuk(),
+            "wochen": models.WOCHEN,
+        }
+
+    @app.after_request
+    def _no_cache(response):
+        # Der Plan ändert sich laufend, F5 soll immer den aktuellen Stand zeigen.
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    return app

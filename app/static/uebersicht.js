@@ -1,0 +1,256 @@
+// Übersicht: KuK per Drag and Drop in die vier Fachgruppenpläne setzen.
+// Maßgeblich ist der Server: Jede Änderung liefert den kompletten Plan
+// zurück, und die Seite wird daraus neu gezeichnet.
+"use strict";
+
+const planDaten = document.getElementById("plan-daten");
+const nurLesen = Boolean(planDaten.dataset.nurLesen); // alte Version ansehen
+let plan = JSON.parse(planDaten.textContent);
+let gezogen = null; // { kuk_id, eintrag_id?, partner_id?, woche? } während des Ziehens
+let offen = null; // Eintrag im Dialog
+
+const pool = document.getElementById("pool");
+const poolListe = document.getElementById("pool-liste");
+const zellen = [...document.querySelectorAll(".zelle")];
+const modalEl = document.getElementById("eintrag-modal");
+const modal = new bootstrap.Modal(modalEl);
+const formular = document.getElementById("eintrag-form");
+const doppelBox = document.getElementById("eintrag-doppel");
+const textfeld = document.getElementById("eintrag-text");
+const meldung = new bootstrap.Toast(document.getElementById("meldung"));
+
+// --- Zeichnen ---------------------------------------------------------------
+
+function el(tag, klasse, text) {
+  const e = document.createElement(tag);
+  e.className = klasse;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+// Die andere Hälfte der Doppelstunde: 1<->2, 3<->4, 5<->6, 7<->8
+const partnerStunde = (s) => (s % 2 ? s + 1 : s - 1);
+
+const partnerVon = (e) => plan.eintraege.find((p) =>
+  p.kuk_id === e.kuk_id && p.fachgruppe_id === e.fachgruppe_id &&
+  p.woche === e.woche && p.tag === e.tag && p.stunde === partnerStunde(e.stunde));
+
+const zahl = (n) => n.toLocaleString("de-DE");
+
+function restBadge(kuk) {
+  const klasse = kuk.rest < 0 ? " drueber" : kuk.rest === 0 ? " voll" : "";
+  return el("span", "rest" + klasse, zahl(kuk.rest));
+}
+
+function ziehbar(chip, daten) {
+  if (nurLesen) return;
+  chip.draggable = true;
+  chip.addEventListener("dragstart", (ev) => {
+    gezogen = daten;
+    ev.dataTransfer.effectAllowed = "copyMove";
+    ev.dataTransfer.setData("text/plain", chip.textContent);
+    chip.classList.add("zieht");
+    belegteMarkieren();
+  });
+  chip.addEventListener("dragend", ziehenBeenden);
+}
+
+function zeichnen() {
+  const stand = document.getElementById("stand");
+  if (stand && plan.stand.version) {
+    stand.replaceChildren(
+      el("strong", "", `Version ${plan.stand.version}`),
+      ` · zuletzt bearbeitet: ${plan.stand.zuletzt}`);
+  }
+
+  const kukNachId = new Map(plan.kuk.map((k) => [k.id, k]));
+
+  poolListe.replaceChildren(...plan.kuk.map((k) => {
+    const chip = el("div", "chip");
+    chip.title = `${k.name}: ${zahl(k.rest)} von ${zahl(k.wochenstunden)} Wochenstunden frei`;
+    chip.append(el("strong", "", k.kuerzel), el("span", "chip-name text-muted", k.name), restBadge(k));
+    ziehbar(chip, { kuk_id: k.id });
+    return chip;
+  }));
+
+  for (const z of zellen) {
+    const { fachgruppe, tag, stunde } = z.dataset;
+    const hier = plan.eintraege.filter((e) =>
+      e.fachgruppe_id === +fachgruppe && e.tag === +tag && e.stunde === +stunde)
+      .sort((a, b) => a.woche.localeCompare(b.woche));
+    z.replaceChildren(...hier.map((e) => {
+      const k = kukNachId.get(e.kuk_id);
+      // div statt button: Firefox kann Buttons nicht ziehen.
+      const chip = el("div", e.woche ? "chip wechsel" : "chip");
+      chip.title = `${k.name}${e.text ? " – " + e.text : ""}${e.woche ? ", Woche " + e.woche : ""} (${zahl(k.rest)} Std. frei)`;
+      chip.append(el("strong", "", k.kuerzel));
+      if (e.woche) chip.append(el("span", "woche", e.woche));
+      if (e.text) chip.append(el("span", "chip-name", e.text));
+      chip.append(restBadge(k));
+      if (nurLesen) return chip;
+      chip.tabIndex = 0;
+      chip.setAttribute("role", "button");
+      chip.addEventListener("click", () => dialogOeffnen(e, k));
+      chip.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          dialogOeffnen(e, k);
+        }
+      });
+      ziehbar(chip, {
+        kuk_id: k.id, eintrag_id: e.id, partner_id: partnerVon(e)?.id, woche: e.woche,
+      });
+      return chip;
+    }));
+  }
+}
+
+// --- Server -----------------------------------------------------------------
+
+async function aendern(methode, url, daten) {
+  try {
+    const antwort = await fetch(url, {
+      method: methode,
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRFToken": document.querySelector('meta[name="csrf-token"]').content,
+      },
+      body: daten && JSON.stringify(daten),
+    });
+    const json = await antwort.json().catch(() => ({}));
+    if (!antwort.ok) {
+      throw new Error(json.fehler || "Das hat nicht geklappt. Bitte die Seite neu laden.");
+    }
+    plan = json;
+    zeichnen();
+    return true;
+  } catch (fehler) {
+    document.getElementById("meldung-text").textContent =
+      fehler instanceof TypeError ? "Der Server ist nicht erreichbar." : fehler.message;
+    meldung.show();
+    // Abgelehnt heißt oft: Jemand anderes hat inzwischen etwas geändert.
+    aktualisieren();
+    return false;
+  }
+}
+
+async function aktualisieren() {
+  const antwort = await fetch("/api/plan").catch(() => null);
+  if (!antwort || !antwort.ok) return;
+  const neu = await antwort.json();
+  if (gezogen) return; // nicht mitten im Ziehen neu zeichnen
+  plan = neu;
+  zeichnen();
+}
+
+// --- Drag and Drop ----------------------------------------------------------
+
+// Welche Woche bekäme der gezogene Einsatz hier? null = Termin ist belegt.
+// Neue Einsätze weichen auf die freie Woche aus, vorhandene behalten ihre.
+// Gleiche Regel wie Kuk.konflikt() auf dem Server.
+function moeglicheWoche(tag, stunde) {
+  const wochen = plan.eintraege
+    .filter((e) => e.kuk_id === gezogen.kuk_id && e.tag === tag && e.stunde === stunde &&
+      e.id !== gezogen.eintrag_id && e.id !== gezogen.partner_id)
+    .map((e) => e.woche);
+  const frei = (w) => wochen.every((b) => b && w && b !== w);
+  const kandidaten = gezogen.eintrag_id ? [gezogen.woche] : ["", "A", "B"];
+  return kandidaten.find(frei) ?? null;
+}
+
+function belegteMarkieren() {
+  for (const z of zellen) {
+    z.classList.toggle("belegt", moeglicheWoche(+z.dataset.tag, +z.dataset.stunde) === null);
+  }
+}
+
+function ziehenBeenden() {
+  gezogen = null;
+  document.querySelectorAll(".belegt, .ziel, .zieht")
+    .forEach((e) => e.classList.remove("belegt", "ziel", "zieht"));
+}
+
+function zielMarkieren(elemente) {
+  document.querySelectorAll(".ziel").forEach((e) => e.classList.remove("ziel"));
+  elemente.forEach((e) => e.classList.add("ziel"));
+}
+
+// Felder, die beim Loslassen belegt werden: Doppelstunde, außer beim
+// Verschieben einer einzelnen Stunde oder wenn die andere Hälfte belegt ist.
+function zielfelder(z) {
+  const partner = zellen.find((p) => p.dataset.fachgruppe === z.dataset.fachgruppe &&
+    p.dataset.tag === z.dataset.tag && +p.dataset.stunde === partnerStunde(+z.dataset.stunde));
+  const einzeln = gezogen.eintrag_id && !gezogen.partner_id;
+  return einzeln || partner.classList.contains("belegt") ? [z] : [z, partner];
+}
+
+function ablageziel(element, erlaubt, markieren, ablegen) {
+  element.addEventListener("dragover", (ev) => {
+    if (!gezogen || !erlaubt()) return;
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = gezogen.eintrag_id ? "move" : "copy";
+    zielMarkieren(markieren());
+  });
+  element.addEventListener("dragleave", (ev) => {
+    if (!element.contains(ev.relatedTarget)) zielMarkieren([]);
+  });
+  element.addEventListener("drop", (ev) => {
+    if (!gezogen) return;
+    ev.preventDefault();
+    const daten = gezogen;
+    // Schon hier aufräumen: Wird der Chip neu gezeichnet, kommt kein dragend mehr.
+    ziehenBeenden();
+    ablegen(daten);
+  });
+}
+
+for (const z of zellen) {
+  // Belegte Termine lehnt der Server ab und nennt dabei den Grund.
+  ablageziel(z, () => true, () => zielfelder(z), ({ kuk_id, eintrag_id }) => {
+    const ziel = {
+      fachgruppe_id: +z.dataset.fachgruppe, tag: +z.dataset.tag, stunde: +z.dataset.stunde,
+    };
+    if (eintrag_id) aendern("PATCH", `/api/eintraege/${eintrag_id}`, { ...ziel, doppelstunde: true });
+    else aendern("POST", "/api/eintraege", { kuk_id, ...ziel });
+  });
+}
+ablageziel(pool, () => Boolean(gezogen.eintrag_id), () => [pool], ({ eintrag_id }) => {
+  aendern("DELETE", `/api/eintraege/${eintrag_id}?doppelstunde=1`);
+});
+
+// --- Dialog -----------------------------------------------------------------
+
+function dialogOeffnen(eintrag, kuk) {
+  offen = eintrag;
+  document.getElementById("eintrag-titel").textContent = `${kuk.name} (${kuk.kuerzel}), ${eintrag.stunde}. Stunde`;
+  document.getElementById("eintrag-link").href = kuk.url;
+  textfeld.value = eintrag.text;
+  formular.elements.woche.value = eintrag.woche;
+  // Bei unterschiedlichem Inhalt nicht vorauswählen, sonst würde er überschrieben.
+  const partner = partnerVon(eintrag);
+  document.getElementById("eintrag-doppel-zeile").hidden = !partner;
+  doppelBox.checked = Boolean(partner) && partner.text === eintrag.text;
+  modal.show();
+}
+modalEl.addEventListener("shown.bs.modal", () => textfeld.focus());
+
+formular.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const daten = {
+    text: textfeld.value, woche: formular.elements.woche.value, doppelstunde: doppelBox.checked,
+  };
+  if (await aendern("PATCH", `/api/eintraege/${offen.id}`, daten)) modal.hide();
+});
+document.getElementById("eintrag-loeschen").addEventListener("click", async () => {
+  const url = `/api/eintraege/${offen.id}?doppelstunde=${doppelBox.checked ? 1 : 0}`;
+  if (await aendern("DELETE", url)) modal.hide();
+});
+
+document.body.classList.toggle("nur-lesen", nurLesen);
+
+// Beim Zurückkehren in den Tab Änderungen anderer holen.
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && !nurLesen) aktualisieren();
+});
+
+zeichnen();
