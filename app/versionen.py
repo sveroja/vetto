@@ -9,7 +9,7 @@ from .extensions import db
 from .models import Eintrag, Kuk, Version
 
 PAUSE = timedelta(minutes=30)
-FELDER = ("kuk_id", "fachgruppe_id", "tag", "stunde", "woche", "text")
+FELDER = ("kuk_id", "fachgruppe_id", "tag", "stunde", "woche", "text", "fach")
 
 
 def jetzt():
@@ -18,6 +18,11 @@ def jetzt():
 
 def aktuelle_version():
     return db.session.scalar(db.select(Version).order_by(Version.id.desc()).limit(1))
+
+
+def eintraege_von(version):
+    """Einträge der Version. In älteren Versionen gab es noch kein Fach."""
+    return [{"fach": "", **e} for e in version.eintraege]
 
 
 def _schnappschuss():
@@ -34,7 +39,7 @@ def festhalten(notiz="", neu=False, offen=True):
     """Hält den aktuellen Stand fest. Der Aufrufer macht den Commit."""
     db.session.flush()
     stand, zeit, letzte = _schnappschuss(), jetzt(), aktuelle_version()
-    if stand == (letzte.eintraege if letzte else []):
+    if stand == (eintraege_von(letzte) if letzte else []):
         return  # nichts am Plan geändert
     if (letzte and letzte.offen and not neu
             and letzte.beginn.date() == zeit.date() and zeit - letzte.zuletzt < PAUSE):
@@ -51,7 +56,7 @@ def festhalten(notiz="", neu=False, offen=True):
 def wiederherstellbar(version):
     """Einträge der Version ohne die inzwischen gelöschter KuK."""
     vorhanden = set(db.session.scalars(db.select(Kuk.id)))
-    return [e for e in version.eintraege if e["kuk_id"] in vorhanden]
+    return [e for e in eintraege_von(version) if e["kuk_id"] in vorhanden]
 
 
 def wiederherstellen(version):

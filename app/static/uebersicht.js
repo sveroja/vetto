@@ -63,6 +63,13 @@ function zeichnen() {
       ` · zuletzt bearbeitet: ${plan.stand.zuletzt}`);
   }
 
+  // Stunden pro Person und Fachgruppe, Woche A/B zählt halb
+  const inGruppe = new Map();
+  for (const e of plan.eintraege) {
+    const schluessel = `${e.kuk_id}-${e.fachgruppe_id}`;
+    inGruppe.set(schluessel, (inGruppe.get(schluessel) ?? 0) + (e.woche ? 0.5 : 1));
+  }
+
   const kukNachId = new Map(plan.kuk.map((k) => [k.id, k]));
 
   poolListe.replaceChildren(...plan.kuk.map((k) => {
@@ -81,12 +88,13 @@ function zeichnen() {
     z.replaceChildren(...hier.map((e) => {
       const k = kukNachId.get(e.kuk_id);
       // div statt button: Firefox kann Buttons nicht ziehen.
-      const chip = el("div", e.woche ? "chip wechsel" : "chip");
-      chip.title = `${k.name}${e.text ? " – " + e.text : ""}${e.woche ? ", Woche " + e.woche : ""} (${zahl(k.rest)} Std. frei)`;
+      const chip = el("div", `chip fach-${e.fach || "ohne"}`);
+      const anzahl = zahl(inGruppe.get(`${k.id}-${e.fachgruppe_id}`));
+      chip.title = `${k.name}${e.text ? " – " + e.text : ""}${e.woche ? ", Woche " + e.woche : ""} (${anzahl} Std. in dieser Fachgruppe, ${zahl(k.rest)} frei)`;
       chip.append(el("strong", "", k.kuerzel));
       if (e.woche) chip.append(el("span", "woche", e.woche));
       if (e.text) chip.append(el("span", "chip-name", e.text));
-      chip.append(restBadge(k));
+      chip.append(el("span", "anzahl", anzahl));
       if (nurLesen) return chip;
       chip.tabIndex = 0;
       chip.setAttribute("role", "button");
@@ -225,11 +233,13 @@ function dialogOeffnen(eintrag, kuk) {
   document.getElementById("eintrag-titel").textContent = `${kuk.name} (${kuk.kuerzel}), ${eintrag.stunde}. Stunde`;
   document.getElementById("eintrag-link").href = kuk.url;
   textfeld.value = eintrag.text;
-  formular.elements.woche.value = eintrag.woche;
+  auswaehlen(formular, "fach", eintrag.fach);
+  auswaehlen(formular, "woche", eintrag.woche);
   // Bei unterschiedlichem Inhalt nicht vorauswählen, sonst würde er überschrieben.
   const partner = partnerVon(eintrag);
   document.getElementById("eintrag-doppel-zeile").hidden = !partner;
-  doppelBox.checked = Boolean(partner) && partner.text === eintrag.text;
+  doppelBox.checked = Boolean(partner) && partner.text === eintrag.text &&
+    partner.fach === eintrag.fach;
   modal.show();
 }
 modalEl.addEventListener("shown.bs.modal", () => textfeld.focus());
@@ -237,7 +247,8 @@ modalEl.addEventListener("shown.bs.modal", () => textfeld.focus());
 formular.addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const daten = {
-    text: textfeld.value, woche: formular.elements.woche.value, doppelstunde: doppelBox.checked,
+    text: textfeld.value, fach: formular.elements.fach.value,
+    woche: formular.elements.woche.value, doppelstunde: doppelBox.checked,
   };
   if (await aendern("PATCH", `/api/eintraege/${offen.id}`, daten)) modal.hide();
 });

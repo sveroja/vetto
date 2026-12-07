@@ -14,12 +14,15 @@
 .navbar-bbz .nav-link:hover, .navbar-bbz .nav-link:focus { color: #fff; background-color: var(--bbz-teal); }
 .kuk-menu { max-height: 70vh; overflow-y: auto; }
 
-/* --- Farben der vier Fachgruppen --- */
-.fg-1 { --fg: #005296; --fg-hell: #e1edf7; }
-.fg-2 { --fg: #188291; --fg-hell: #dff1f3; }
-.fg-3 { --fg: #8a4b08; --fg-hell: #faeddc; }
-.fg-4 { --fg: #6b3fa0; --fg-hell: #eee6f7; }
-.fg-kopf { background: var(--fg); color: #fff; padding: .4rem .75rem; }
+/* --- Farben der Fächer --- */
+.fach-ohne { --rand: #8595a5; --flaeche: #f1f3f5; --schrift: #1d2b38; }
+.fach-LF   { --rand: #17592a; --flaeche: #237a3b; --schrift: #fff; }
+.fach-KOM  { --rand: #5f3c19; --flaeche: #8a5a2b; --schrift: #fff; }
+.fach-EN   { --rand: #4a9fd8; --flaeche: #b5e0fb; --schrift: #1d2b38; }
+.fach-WIPO { --rand: #0f2557; --flaeche: #1c3f94; --schrift: #fff; }
+.legende { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+.legende-fach { background: var(--flaeche); color: var(--schrift); padding: .05rem .5rem; border-radius: .375rem; }
+.fg-kopf { background: var(--bbz-blau); color: #fff; padding: .4rem .75rem; }
 
 /* --- Planraster --- */
 .plan { width: 100%; table-layout: fixed; border-collapse: collapse; }
@@ -47,14 +50,13 @@
 .chip-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .zelle .chip {
   display: inline-flex; width: auto; max-width: calc(100% - 2px); margin: 1px; padding: .05rem .3rem; font-size: .8rem;
-  background: var(--fg-hell); border-color: var(--fg); color: #1d2b38; vertical-align: top;
+  background: var(--flaeche); border-color: var(--rand); color: var(--schrift); vertical-align: top;
 }
 /* Text rutscht in schmalen Spalten unter das Kürzel statt abgeschnitten zu werden */
 .zelle .chip { flex-wrap: wrap; gap: 0 .3rem; }
 .zelle .chip-name { order: 1; flex: 0 1 auto; max-width: 100%; }
 .chip:hover { box-shadow: 0 0 0 2px rgba(24, 130, 145, .3); }
-.chip.wechsel { border-style: dashed; }
-.woche { font-weight: 700; font-size: .7rem; line-height: 1; padding: .12rem .25rem; border-radius: .2rem; background: var(--fg); color: #fff; }
+.woche { font-weight: 700; font-size: .7rem; line-height: 1; padding: .12rem .25rem; border-radius: .2rem; background: #fff; color: #1d2b38; box-shadow: 0 0 0 1px var(--rand); }
 .nur-lesen .chip { cursor: default; }
 .chip.zieht { opacity: .4; }
 .rest {
@@ -63,14 +65,13 @@
 }
 .rest.voll { background: #6c757d; }
 .rest.drueber { background: #c92a2a; }
-.zelle .rest { font-size: .65rem; padding: .1rem .2rem; }
-.zelle .rest:not(.drueber) { background: transparent; color: #4a5a69; }
+.zelle .anzahl { font-size: .7rem; font-variant-numeric: tabular-nums; }
 
 /* --- Plan einer Person --- */
 .plan-person td { height: 3.4rem; padding: 2px; vertical-align: top; }
 .block {
   display: block; width: 100%; min-height: 3.2rem; padding: .25rem .4rem; border: 0; border-radius: .25rem;
-  border-left: 4px solid var(--fg, #6c757d); background: var(--fg-hell, transparent);
+  border-left: 4px solid var(--rand, #6c757d); background: var(--flaeche, transparent); color: var(--schrift, #1d2b38);
   font-size: .85rem; line-height: 1.3; text-align: left; overflow-wrap: anywhere;
 }
 .block-fix { background: #e9ecef; }

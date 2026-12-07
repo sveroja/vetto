@@ -6,6 +6,8 @@
   <h1 class="h3 mb-0">{{ kuk.name }} <span class="text-muted">({{ kuk.kuerzel }})</span></h1>
   <div class="d-print-none">
     <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.kuk_bearbeiten', kuk_id=kuk.id) }}">bearbeiten</a>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.export_kuk', kuk_id=kuk.id, endung='csv') }}">CSV</a>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.export_kuk', kuk_id=kuk.id, endung='pdf') }}">PDF</a>
     <button class="btn btn-sm btn-outline-secondary" type="button" onclick="window.print()">drucken</button>
   </div>
 </div>
@@ -37,7 +39,7 @@
             <strong>fix</strong>{% if e.woche %} <em>{{ wochen[e.woche] }}</em>{% endif %}{% if e.text %}<br>{{ e.text }}{% endif %}
           </button>
           {% else %}
-          <div class="block fg-{{ fachgruppen.index(e.fachgruppe) + 1 }}"><strong>{{ e.fachgruppe.name }}</strong>{% if e.woche %} <em>{{ wochen[e.woche] }}</em>{% endif %}{% if e.text %}<br>{{ e.text }}{% endif %}</div>
+          <div class="block fach-{{ e.fach or 'ohne' }}"><strong>{{ e.fachgruppe.name }}</strong>{% if e.woche %} <em>{{ wochen[e.woche] }}</em>{% endif %}{% if e.fach or e.text %}<br>{{ [faecher[e.fach] if e.fach, e.text]|select|join(" · ") }}{% endif %}</div>
           {% endif %}
           {% endfor %}
           {% set frei = kuk.freie_woche(tag, s) %}
@@ -58,7 +60,7 @@
 </div>
 <p class="text-muted small mt-2 d-print-none">
   Freies Feld anklicken, um eine fixe Stunde einzutragen (z.B. aus einer anderen Abteilung).
-  Farbige Felder kommen aus der <a href="{{ url_for('main.uebersicht') }}">Übersicht</a> und werden dort geändert.
+  Felder mit Fachgruppe kommen aus der <a href="{{ url_for('main.uebersicht') }}">Übersicht</a> und werden dort geändert.
 </p>
 
 <div class="modal fade" id="fix-modal" tabindex="-1" aria-labelledby="fix-titel" aria-hidden="true">
@@ -97,7 +99,7 @@
     form.elements.stunde.value = d.stunde;
     form.elements.text.value = d.text;
     form.elements.eintrag_id.value = d.eintrag;
-    form.elements.woche.value = d.woche;
+    auswaehlen(form, "woche", d.woche);
     form.elements.doppelstunde.checked = Boolean(d.doppelAn);
     document.getElementById("fix-doppel-zeile").hidden = !d.doppelMoeglich;
     document.getElementById("fix-titel").textContent = "Fixe Stunde: " + d.termin;

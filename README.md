@@ -29,7 +29,15 @@ Die Datenbank wird beim ersten Start angelegt. Erfundene Beispiel-KuK (nur bei l
 - Stunden gelten jede Woche oder nur in Woche A bzw. B. A und B zählen halb, und eine Person kann
   zum selben Termin in Woche A und B verschieden eingesetzt sein. Ist nur eine der beiden Wochen
   frei, wählt das Ziehen sie automatisch.
+- Verplante Stunden können ein Fach haben (Lernfeld, Kommunikation, Englisch, WiPo), das die Farbe bestimmt.
+- Die Zahl an einem Eintrag im Plan sind die Stunden der Person in dieser Fachgruppe, links stehen die freien.
 - Frei = Wochenstunden − fixe Stunden − verplante Stunden. Unter 0 ist erlaubt und wird rot.
+
+## Export
+
+Auf der Übersicht und auf jeder KuK-Seite gibt es CSV und PDF. Das CSV ist eine Liste (eine Zeile pro
+Stunde) mit Semikolon für deutsches Excel. Das PDF der Übersicht enthält erst alle Fachgruppen auf einer
+Seite, dann jede einzeln. Fixe Stunden stehen nur im Export der jeweiligen Person.
 
 ## Versionen
 

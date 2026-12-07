@@ -1,0 +1,202 @@
+"""Export der Pläne als CSV (Liste für Excel) und PDF (zum Aushängen)."""
+import csv
+import io
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+from reportlab.lib.colors import HexColor, white
+from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.pdfgen.canvas import Canvas
+from reportlab.platypus import KeepInFrame, Paragraph, Spacer, Table
+
+from .models import FAECHER, STUNDEN, TAGE, WOCHEN
+
+# Eigene Schrift: Die PDF-Standardschriften können z.B. kein ł, ş oder ı.
+SCHRIFT, FETT = "DejaVu", "DejaVu-Bold"
+_FONTS = Path(__file__).parent / "fonts"
+pdfmetrics.registerFont(TTFont(SCHRIFT, _FONTS / "DejaVuSansCondensed.ttf"))
+pdfmetrics.registerFont(TTFont(FETT, _FONTS / "DejaVuSansCondensed-Bold.ttf"))
+pdfmetrics.registerFontFamily(SCHRIFT, normal=SCHRIFT, bold=FETT, italic=SCHRIFT, boldItalic=FETT)
+
+BLAU, LINIE, GRAU = HexColor("#005296"), HexColor("#b8c4d0"), HexColor("#5a6b7b")
+# (Fläche, Schrift) wie .fach-... in app.css
+FARBEN = {
+    "": (HexColor("#e9ecef"), HexColor("#1d2b38")),
+    "LF": (HexColor("#237a3b"), white),
+    "KOM": (HexColor("#8a5a2b"), white),
+    "EN": (HexColor("#b5e0fb"), HexColor("#1d2b38")),
+    "WIPO": (HexColor("#1c3f94"), white),
+}
+SEITE = landscape(A4)
+RAND = 10 * mm
+
+
+# --- CSV ------------------------------------------------------------------
+
+def _zelle(wert):
+    """Excel würde Text, der mit = + - @ beginnt, als Formel ausführen."""
+    return f"'{wert}" if wert[:1] in ("=", "+", "-", "@", "\t", "\r") else wert
+
+
+def als_csv(eintraege):
+    puffer = io.StringIO()
+    # Semikolon und BOM, damit deutsches Excel Spalten und Umlaute erkennt
+    schreiber = csv.writer(puffer, delimiter=";", lineterminator="\r\n")
+    schreiber.writerow(
+        ["Fachgruppe", "Tag", "Stunde", "Woche", "Kürzel", "Nachname", "Vorname", "Fach", "Text"]
+    )
+    for e in eintraege:
+        schreiber.writerow([
+            "fix" if e.ist_fix else _zelle(e.fachgruppe.name),
+            TAGE[e.tag], e.stunde, WOCHEN[e.woche],
+            _zelle(e.kuk.kuerzel), _zelle(e.kuk.nachname), _zelle(e.kuk.vorname),
+            FAECHER[e.fach] if e.fach else "", _zelle(e.text),
+        ])
+    return puffer.getvalue().encode("utf-8-sig")
+
+
+# --- PDF ------------------------------------------------------------------
+
+def _stil(groesse, **optionen):
+    return ParagraphStyle(
+        "", fontName=SCHRIFT, fontSize=groesse, leading=groesse * 1.25, **optionen
+    )
+
+
+def _kaertchen(e, inhalt, breite, groesse):
+    flaeche, schrift = FARBEN[e.fach]
+    return Table(
+        [[Paragraph(inhalt, _stil(groesse, textColor=schrift))]], colWidths=[breite],
+        style=[
+            ("BACKGROUND", (0, 0), (-1, -1), flaeche),
+            ("BOX", (0, 0), (-1, -1), 0.8, white),
+            ("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 2),
+            ("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+        ],
+    )
+
+
+def _raster(eintraege, beschriftung, breite, hoehe, groesse):
+    """Tabelle Mo-Fr, 1.-8. Stunde."""
+    links = 7 * mm
+    spalte = (breite - links) / len(TAGE)
+    kopf = _stil(groesse, alignment=1, textColor=GRAU)
+    zeilen = [[""] + [Paragraph(f"<b>{t}</b>", kopf) for t in TAGE]]
+    for stunde in STUNDEN:
+        zeilen.append([Paragraph(f"<b>{stunde}</b>", kopf)] + [
+            [_kaertchen(e, beschriftung(e), spalte - 2, groesse)
+             for e in eintraege if (e.tag, e.stunde) == (tag, stunde)]
+            for tag in range(len(TAGE))
+        ])
+    kopfhoehe = groesse * 1.25 + 4
+    mindesthoehe = (hoehe - kopfhoehe) / len(STUNDEN)
+    # Unsichtbarer Abstandhalter gibt leeren Zeilen ihre Höhe, volle dürfen wachsen
+    for zeile in zeilen[1:]:
+        zeile.append(Spacer(0, mindesthoehe))
+    return Table(
+        zeilen, colWidths=[links] + [spalte] * len(TAGE) + [0],
+        style=[
+            ("GRID", (1, 1), (-2, -1), 0.5, LINIE),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"), ("VALIGN", (0, 0), (0, -1), "MIDDLE"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 1), ("RIGHTPADDING", (0, 0), (-1, -1), 1),
+            ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+            ("BOTTOMPADDING", (0, 0), (-1, 0), 3),
+        ],
+    )
+
+
+def _einpassen(c, inhalt, x, oben, breite, hoehe):
+    """Zeichnet den Inhalt und verkleinert ihn, falls er nicht passt."""
+    rahmen = KeepInFrame(breite, hoehe, inhalt, mode="shrink")
+    _, h = rahmen.wrapOn(c, breite, hoehe)
+    rahmen.drawOn(c, x, oben - h)
+
+
+def _seitenkopf(c, titel, unterzeile):
+    """Titel, Stand und Legende. Gibt die Oberkante für den Inhalt zurück."""
+    breite, hoehe = SEITE
+    y = hoehe - RAND - 10
+    c.setFillColor(BLAU)
+    c.setFont(FETT, 14)
+    c.drawString(RAND, y, titel)
+    c.setFillColor(GRAU)
+    c.setFont(SCHRIFT, 8)
+    c.drawString(RAND, y - 13, unterzeile)
+    x = breite - RAND
+    for fach in reversed([f for f in FAECHER if f]):
+        flaeche, schrift = FARBEN[fach]
+        w = pdfmetrics.stringWidth(FAECHER[fach], SCHRIFT, 8) + 8
+        x -= w + 3
+        c.setFillColor(flaeche)
+        c.roundRect(x, y - 2, w, 12, 2, stroke=0, fill=1)
+        c.setFillColor(schrift)
+        c.drawString(x + 4, y + 1, FAECHER[fach])
+    return y - 20
+
+
+def _text_uebersicht(e):
+    woche = f" ({e.woche})" if e.woche else ""
+    return f"<b>{escape(e.kuk.kuerzel)}</b>{woche} {escape(e.text)}"
+
+
+def _text_person(e):
+    kopf = "fix" if e.ist_fix else escape(e.fachgruppe.name)
+    woche = f", {WOCHEN[e.woche]}" if e.woche else ""
+    details = " · ".join(t for t in (FAECHER[e.fach] if e.fach else "", escape(e.text)) if t)
+    return f"<b>{kopf}</b>{woche}" + (f"<br/>{details}" if details else "")
+
+
+def _canvas(titel):
+    puffer = io.BytesIO()
+    c = Canvas(puffer, pagesize=SEITE)
+    c.setTitle(titel)
+    return puffer, c
+
+
+def uebersicht_pdf(fachgruppen, eintraege, stand):
+    """Seite 1: alle Fachgruppen. Danach jede Fachgruppe groß auf einer Seite."""
+    puffer, c = _canvas("Stundenplan Übersicht")
+    je_gruppe = [(fg, [e for e in eintraege if e.fachgruppe_id == fg.id]) for fg in fachgruppen]
+    innen = SEITE[0] - 2 * RAND
+
+    oben = _seitenkopf(c, "Stundenplan Übersicht", stand)
+    abstand = 5 * mm
+    breite = (innen - abstand) / 2
+    hoehe = (oben - RAND - abstand) / 2
+    for nr, (fg, gruppe) in enumerate(je_gruppe):
+        titel = Table(
+            [[Paragraph(f"<b>{escape(fg.name)}</b>", _stil(8, textColor=white))]],
+            colWidths=[breite], rowHeights=[14],
+            style=[("BACKGROUND", (0, 0), (-1, -1), BLAU), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                   ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 1)],
+        )
+        _einpassen(
+            c, [titel, _raster(gruppe, _text_uebersicht, breite, hoehe - 16, 6.5)],
+            RAND + (nr % 2) * (breite + abstand), oben - (nr // 2) * (hoehe + abstand),
+            breite, hoehe,
+        )
+    c.showPage()
+
+    for fg, gruppe in je_gruppe:
+        oben = _seitenkopf(c, fg.name, stand)
+        hoehe = oben - RAND
+        _einpassen(c, [_raster(gruppe, _text_uebersicht, innen, hoehe - 2, 9)],
+                   RAND, oben, innen, hoehe)
+        c.showPage()
+    c.save()
+    return puffer.getvalue()
+
+
+def kuk_pdf(kuk, eintraege, unterzeile):
+    puffer, c = _canvas(f"Stundenplan {kuk.name}")
+    oben = _seitenkopf(c, f"{kuk.name} ({kuk.kuerzel})", unterzeile)
+    innen, hoehe = SEITE[0] - 2 * RAND, oben - RAND
+    _einpassen(c, [_raster(eintraege, _text_person, innen, hoehe - 2, 9)],
+               RAND, oben, innen, hoehe)
+    c.showPage()
+    c.save()
+    return puffer.getvalue()

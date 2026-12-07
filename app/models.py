@@ -15,6 +15,11 @@ from .extensions import db
 TAGE = ["Mo", "Di", "Mi", "Do", "Fr"]
 STUNDEN = list(range(1, 9))
 WOCHEN = {"": "jede Woche", "A": "Woche A", "B": "Woche B"}
+# Schlüssel stehen in der Datenbank und als Klasse fach-... in app.css
+FAECHER = {
+    "": "ohne Angabe", "LF": "Lernfeld", "KOM": "Kommunikation",
+    "EN": "Englisch", "WIPO": "WiPo",
+}
 ANZAHL_FACHGRUPPEN = 4
 
 
@@ -97,6 +102,7 @@ class Eintrag(db.Model):
     stunde = db.Column(db.Integer, nullable=False)  # 1-8
     woche = db.Column(db.String(1), nullable=False, default="")  # "", "A" oder "B"
     text = db.Column(db.String(60), nullable=False, default="")
+    fach = db.Column(db.String(4), nullable=False, default="", server_default="")
 
     kuk = db.relationship("Kuk", back_populates="eintraege")
     fachgruppe = db.relationship("Fachgruppe")

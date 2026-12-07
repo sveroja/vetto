@@ -8,6 +8,22 @@ from .extensions import db
 from .models import Eintrag
 
 
+def aktualisieren():
+    eintrag_mit_woche()
+    eintrag_mit_fach()
+
+
+def eintrag_mit_fach():
+    pruefer = inspect(db.engine)
+    if not pruefer.has_table("eintrag"):
+        return
+    if "fach" not in {s["name"] for s in pruefer.get_columns("eintrag")}:
+        with db.engine.begin() as conn:
+            conn.execute(text(
+                "ALTER TABLE eintrag ADD COLUMN fach VARCHAR(4) NOT NULL DEFAULT ''"
+            ))
+
+
 def eintrag_mit_woche():
     """Woche A/B einführen. SQLite kann den alten Unique-Constraint nicht ändern,
     darum wird die Tabelle neu aufgebaut. Vorher entsteht eine Sicherungskopie."""

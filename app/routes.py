@@ -1,15 +1,16 @@
 from collections import Counter
 
 from flask import (
-    Blueprint, flash, jsonify, redirect, render_template, request, url_for,
+    Blueprint, Response, flash, jsonify, redirect, render_template, request, url_for,
 )
 from sqlalchemy.exc import IntegrityError
+from werkzeug.utils import secure_filename
 
-from . import versionen
+from . import export, versionen
 from .extensions import db
 from .models import (
-    STUNDEN, TAGE, WOCHEN, Eintrag, Fachgruppe, Kuk, Version, alle_fachgruppen,
-    alle_kuk, partner_stunde,
+    FAECHER, STUNDEN, TAGE, WOCHEN, Eintrag, Fachgruppe, Kuk, Version,
+    alle_fachgruppen, alle_kuk, partner_stunde,
 )
 
 bp = Blueprint("main", __name__)
@@ -64,6 +65,13 @@ def _woche(daten):
     if woche not in WOCHEN:
         raise Eingabefehler("Diese Woche gibt es nicht.")
     return woche
+
+
+def _fach(daten):
+    fach = daten.get("fach") or ""
+    if fach not in FAECHER:
+        raise Eingabefehler("Dieses Fach gibt es nicht.")
+    return fach
 
 
 def _termin_pruefen(kuk, tag, stunde, woche, ausser=()):
@@ -127,7 +135,8 @@ def _plan(version=None):
     else:
         eintraege = [
             {"id": e.id, "kuk_id": k.id, "fachgruppe_id": e.fachgruppe_id,
-             "tag": e.tag, "stunde": e.stunde, "woche": e.woche, "text": e.text}
+             "tag": e.tag, "stunde": e.stunde, "woche": e.woche, "text": e.text,
+             "fach": e.fach}
             for k in kuk for e in k.eintraege
         ]
     belegt = Counter()
@@ -153,6 +162,66 @@ def uebersicht():
         "uebersicht.html", fachgruppen=alle_fachgruppen(), plan=_plan(),
         tage=TAGE, stunden=STUNDEN, max_text=MAX_TEXT, version=None,
     )
+
+
+# --- Export ---------------------------------------------------------------
+
+def _download(inhalt, name, endung):
+    datei = secure_filename(f"Stundenplan_{name}_{versionen.jetzt():%Y-%m-%d}") + f".{endung}"
+    typ = {"csv": "text/csv; charset=utf-8", "pdf": "application/pdf"}[endung]
+    return Response(inhalt, content_type=typ, headers={
+        "Content-Disposition": f'attachment; filename="{datei}"'})
+
+
+def _standzeile():
+    stand = _stand()
+    if not stand["version"]:
+        return "Noch keine Einträge"
+    return f"Version {stand['version']} · zuletzt bearbeitet: {stand['zuletzt']}"
+
+
+@bp.get("/export/uebersicht.<any(csv, pdf):endung>")
+def export_uebersicht(endung):
+    """Alle verplanten Stunden der Fachgruppen, ohne fixe Stunden."""
+    eintraege = sorted(
+        (e for k in alle_kuk() for e in k.eintraege if not e.ist_fix),
+        key=lambda e: (e.fachgruppe_id, e.tag, e.stunde, e.kuk.kuerzel.casefold(), e.woche),
+    )
+    if endung == "csv":
+        inhalt = export.als_csv(eintraege)
+    else:
+        inhalt = export.uebersicht_pdf(alle_fachgruppen(), eintraege, _standzeile())
+    return _download(inhalt, "Uebersicht", endung)
+
+
+@bp.get("/export/kuk/<int:kuk_id>.<any(csv, pdf):endung>")
+def export_kuk(kuk_id, endung):
+    """Plan einer Person mit fixen Stunden."""
+    kuk = db.get_or_404(Kuk, kuk_id)
+    eintraege = sorted(kuk.eintraege, key=lambda e: (e.tag, e.stunde, e.woche))
+    if endung == "csv":
+        inhalt = export.als_csv(eintraege)
+    else:
+        werte = (("Wochenstunden", kuk.wochenstunden), ("fix", kuk.fix),
+                 ("verplant", kuk.verplant), ("frei", kuk.rest))
+        summen = " · ".join(f"{n}: {w:g}".replace(".", ",") for n, w in werte)
+        inhalt = export.kuk_pdf(kuk, eintraege, f"{summen} · {_standzeile()}")
+    return _download(inhalt, kuk.kuerzel, endung)
+
+
+# --- Stundenverteilung ----------------------------------------------------
+
+@bp.get("/stunden")
+def stunden():
+    fachgruppen = alle_fachgruppen()
+    zeilen = [
+        {"kuk": k, "gruppen": [
+            sum(e.wert for e in k.eintraege if e.fachgruppe_id == fg.id)
+            for fg in fachgruppen
+        ]}
+        for k in alle_kuk()
+    ]
+    return render_template("stunden.html", zeilen=zeilen, fachgruppen=fachgruppen)
 
 
 # --- Versionen ------------------------------------------------------------
@@ -243,12 +312,13 @@ def api_anlegen():
 
 @bp.patch("/api/eintraege/<int:eintrag_id>")
 def api_aendern(eintrag_id):
-    """Ändert Text und Woche oder verschiebt, auf Wunsch die ganze Doppelstunde."""
+    """Ändert Text, Fach und Woche oder verschiebt, auf Wunsch die ganze Doppelstunde."""
     e = _geplanter_eintrag(eintrag_id)
     daten = _json()
     betroffen = _mit_partner(e, daten.get("doppelstunde") is True)
     woche = _woche(daten) if "woche" in daten else e.woche
     text = _text(daten) if "text" in daten else None
+    fach = _fach(daten) if "fach" in daten else None
     fg, tag, ziele = e.fachgruppe, e.tag, [b.stunde for b in betroffen]
     if "tag" in daten:
         fg = _fachgruppe(daten)
@@ -265,6 +335,8 @@ def api_aendern(eintrag_id):
         b.fachgruppe, b.tag, b.stunde, b.woche = fg, tag, stunde, woche
         if text is not None:
             b.text = text
+        if fach is not None:
+            b.fach = fach
     _speichern()
     return jsonify(_plan())
 
@@ -285,7 +357,7 @@ def kuk_plan(kuk_id):
     kuk = db.get_or_404(Kuk, kuk_id)
     return render_template(
         "kuk_plan.html", kuk=kuk, tage=TAGE, stunden=STUNDEN, max_text=MAX_TEXT,
-        fachgruppen=alle_fachgruppen(), partner_stunde=partner_stunde, stand=_stand(),
+        partner_stunde=partner_stunde, stand=_stand(),
     )
 
 

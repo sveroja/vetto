@@ -307,3 +307,101 @@ def test_csrf_schutz(tmp_path):
     assert anlegen(app.test_client()).status_code == 400
     with app.app_context():
         db.engine.dispose()
+
+
+def test_fach(client):
+    anlegen(client)
+    setzen(client)
+    url = f"/api/eintraege/{eintrag_id(client, 1)}"
+    plan = client.patch(url, json={"fach": "WIPO", "doppelstunde": True}).json
+    assert [e["fach"] for e in plan["eintraege"]] == ["WIPO", "WIPO"]
+    assert client.get("/kuk/1").text.count('class="block fach-WIPO"') == 2
+    # Verschieben behält das Fach
+    plan = client.patch(url, json={
+        "fachgruppe_id": 2, "tag": 1, "stunde": 1, "doppelstunde": True}).json
+    assert [e["fach"] for e in plan["eintraege"]] == ["WIPO", "WIPO"]
+    assert client.patch(url, json={"fach": "Sport"}).status_code == 400
+
+
+def test_stundenverteilung(client):
+    assert client.get("/stunden").status_code == 200
+    anlegen(client, stunden="10")
+    setzen(client, fg=1)
+    setzen(client, fg=3, tag=1)
+    plan = setzen(client, fg=3, tag=2).json
+    eid = next(e["id"] for e in plan["eintraege"] if e["tag"] == 2)
+    client.patch(f"/api/eintraege/{eid}", json={"woche": "A"})
+    client.post("/kuk/1/fix", data={"tag": 4, "stunde": 1})
+    html = client.get("/stunden").text
+    fuss = html[html.index("<tfoot>"):]
+    werte = [t.split("</td>")[0] for t in fuss.split('<td class="text-end">')[1:]]
+    assert werte == ["2", "0", "3,5", "0", "1", "6,5", "10", "3,5"]
+
+
+def test_version_ohne_fach(client, app, uhr):
+    """Versionen von vor der Einführung der Fächer bleiben benutzbar."""
+    anlegen(client)
+    setzen(client)
+    with app.app_context():
+        v = versionen.aktuelle_version()
+        v.eintraege = [{k: w for k, w in e.items() if k != "fach"} for e in v.eintraege]
+        db.session.commit()
+    uhr(12, 7, 12, 0)
+    client.patch(f"/api/eintraege/{eintrag_id(client, 1)}", json={"text": ""})
+    assert version(client) == "07.12-1"
+    client.patch(f"/api/eintraege/{eintrag_id(client, 1)}", json={"fach": "EN"})
+    assert version(client) == "07.12-2"
+    assert client.get("/versionen/1").status_code == 200
+    client.post("/versionen/1/wiederherstellen")
+    assert [e["fach"] for e in client.get("/api/plan").json["eintraege"]] == ["", ""]
+
+
+def test_datenbank_ohne_fach_wird_ergaenzt(tmp_path):
+    for _ in range(2):
+        app = create_app(instance_dir=tmp_path, WTF_CSRF_ENABLED=False)
+        c = app.test_client()
+        if not c.get("/api/plan").json["kuk"]:
+            anlegen(c)
+            setzen(c)
+            with app.app_context():
+                db.session.execute(db.text("ALTER TABLE eintrag DROP COLUMN fach"))
+                db.session.commit()
+        with app.app_context():
+            db.engine.dispose()
+    assert [e["fach"] for e in c.get("/api/plan").json["eintraege"]] == ["", ""]
+    with app.app_context():
+        db.engine.dispose()
+
+
+def test_export_csv(client):
+    anlegen(client)
+    setzen(client)
+    client.patch(f"/api/eintraege/{eintrag_id(client, 1)}", json={
+        "text": "=1+1;ü", "fach": "EN", "woche": "B"})
+    client.post("/kuk/1/fix", data={"tag": 4, "stunde": 1, "text": "Metall"})
+    antwort = client.get("/export/uebersicht.csv")
+    assert "Stundenplan_Uebersicht_" in antwort.headers["Content-Disposition"]
+    assert antwort.data.startswith(b"\xef\xbb\xbf")
+    zeilen = antwort.data.decode("utf-8-sig").splitlines()
+    assert zeilen[1:] == [
+        'Fachgruppe 1;Mo;1;Woche B;AHO;Ahorn;Anna;Englisch;"\'=1+1;ü"',
+        "Fachgruppe 1;Mo;2;jede Woche;AHO;Ahorn;Anna;;",
+    ]
+    person = client.get("/export/kuk/1.csv").data.decode("utf-8-sig").splitlines()
+    assert len(person) == 4 and person[3] == "fix;Fr;1;jede Woche;AHO;Ahorn;Anna;;Metall"
+
+
+def test_export_pdf(client):
+    # Leer, mit Sonderzeichen und mit sehr vollen Feldern
+    assert client.get("/export/uebersicht.pdf").data.startswith(b"%PDF")
+    for nr in range(1, 16):
+        anlegen(client, kuerzel=f"<K{nr}>")
+        eid = next(e["id"] for e in setzen(client, kuk=nr).json["eintraege"]
+                   if e["kuk_id"] == nr)
+        client.patch(f"/api/eintraege/{eid}", json={
+            "text": "<b>& " + "x" * 50, "fach": "LF", "doppelstunde": True})
+    for url in ("/export/uebersicht.pdf", "/export/kuk/1.pdf"):
+        antwort = client.get(url)
+        assert antwort.status_code == 200 and antwort.data.startswith(b"%PDF")
+    assert client.get("/export/kuk/99.pdf").status_code == 404
+    assert client.get("/export/uebersicht.exe").status_code == 404

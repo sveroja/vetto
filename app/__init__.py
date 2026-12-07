@@ -49,7 +49,7 @@ def create_app(instance_dir=None, **config) -> Flask:
     register_cli(app)
 
     with app.app_context():
-        migration.eintrag_mit_woche()
+        migration.aktualisieren()
         db.create_all()
         models.fachgruppen_anlegen()
         versionen.erste_version_anlegen()
@@ -66,6 +66,7 @@ def create_app(instance_dir=None, **config) -> Flask:
             "app_langname": APP_LANGNAME,
             "nav_kuk": models.alle_kuk(),
             "wochen": models.WOCHEN,
+            "faecher": models.FAECHER,
         }
 
     @app.after_request
