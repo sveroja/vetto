@@ -19,6 +19,14 @@ Die Datenbank wird beim ersten Start angelegt. Erfundene Beispiel-KuK (nur bei l
 .venv\Scripts\python -m flask --app run.py seed-demo
 ```
 
+## Schuljahre
+
+Jedes Schuljahr steht für sich und hat eigene KuK, Wochenstunden, Pläne, Fächer und Versionen. Wer die
+Schule verlässt, wird nur im neuen Schuljahr gelöscht, alte Pläne bleiben erhalten. Nur die Namen der
+Fachgruppen gelten für alle Jahre. Neue Schuljahre entstehen unter „Einstellungen“ auf Grundlage des
+geöffneten: nur mit den KuK oder als vollständige Kopie. Das Schuljahr steht in der Adresse
+(`/2026/` = 2026/27), ohne Angabe öffnet sich das laufende. Stichtag ist der 1. August.
+
 ## Regeln
 
 - Pro Feld sind mehrere KuK möglich, jeder Eintrag kann einen Text haben (Klasse, Fach, Raum).

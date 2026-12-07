@@ -110,6 +110,6 @@
 </div>
 {% endblock %}
 {% block scripts %}
-<script type="application/json" id="plan-daten" data-nur-lesen="{{ '1' if version }}">{{ plan|tojson }}</script>
+<script type="application/json" id="plan-daten" data-api="{{ url_for('main.uebersicht') }}api" data-nur-lesen="{{ '1' if version }}">{{ plan|tojson }}</script>
 <script src="{{ url_for('static', filename='uebersicht.js') }}"></script>
 {% endblock %}

@@ -1,20 +1,23 @@
 from collections import Counter
 
 from flask import (
-    Blueprint, Response, current_app, flash, jsonify, redirect, render_template, request,
-    url_for,
+    Blueprint, Response, abort, current_app, flash, g, jsonify, redirect, render_template,
+    request, url_for,
 )
 from sqlalchemy.exc import IntegrityError
 from werkzeug.utils import secure_filename
 
-from . import export, versionen
+from . import export, schuljahre, versionen
 from .extensions import db
 from .models import (
-    FAECHER, STUNDEN, TAGE, WOCHEN, Eintrag, Fachgruppe, Feld, Kuk, Version,
-    alle_fachgruppen, alle_felder, alle_kuk, partner_stunde,
+    FAECHER, STUNDEN, TAGE, WOCHEN, Eintrag, Fachgruppe, Feld, Kuk, Schuljahr,
+    Version, alle_fachgruppen, alle_felder, alle_kuk, jahr_name, partner_stunde,
 )
 
-bp = Blueprint("main", __name__)
+# Das Schuljahr steht in jeder Adresse (/2026/...). So kann man zwei Jahre in zwei
+# Tabs öffnen, ohne dass eine Änderung im falschen landet.
+bp = Blueprint("main", __name__, url_prefix="/<int:jahr>")
+start = Blueprint("start", __name__)
 
 MAX_TEXT = 60
 TAGE_LANG = TAGE + ["Sa", "So"]
@@ -28,6 +31,17 @@ class Eingabefehler(Exception):
 
 # --- gemeinsame Logik -----------------------------------------------------
 
+@bp.url_value_preprocessor
+def _jahr_lesen(endpoint, values):
+    g.jahr = values.pop("jahr")
+
+
+@bp.url_defaults
+def _jahr_ergaenzen(endpoint, values):
+    if "jahr" in g:
+        values.setdefault("jahr", g.jahr)
+
+
 @bp.before_request
 def _schreibsperre():
     """Änderungen laufen nacheinander: Zwischen Konfliktprüfung und Speichern
@@ -35,6 +49,19 @@ def _schreibsperre():
     if (request.method not in ("GET", "HEAD", "OPTIONS")
             and request.endpoint != "main.jetzt_sichern"):
         db.session.execute(db.text("BEGIN IMMEDIATE"))
+
+
+@bp.before_request
+def _jahr_pruefen():
+    if db.session.get(Schuljahr, g.jahr) is None:
+        abort(404)
+
+
+def _aus_diesem_jahr(modell, id_):
+    objekt = db.get_or_404(modell, id_)
+    if objekt.schuljahr != g.jahr:
+        abort(404)
+    return objekt
 
 
 def _ganzzahl(wert):
@@ -77,13 +104,15 @@ def _fach(daten):
 
 
 def _feld_setzen(fachgruppe, tag, stunde, fach):
-    feld = db.session.get(Feld, (fachgruppe.id, tag, stunde))
+    feld = db.session.get(Feld, (g.jahr, fachgruppe.id, tag, stunde))
     if feld and fach:
         feld.fach = fach
     elif feld:
         db.session.delete(feld)
     elif fach:
-        db.session.add(Feld(fachgruppe_id=fachgruppe.id, tag=tag, stunde=stunde, fach=fach))
+        db.session.add(Feld(
+            schuljahr=g.jahr, fachgruppe_id=fachgruppe.id, tag=tag, stunde=stunde, fach=fach,
+        ))
 
 
 def _termin_pruefen(kuk, tag, stunde, woche, ausser=()):
@@ -119,7 +148,7 @@ def _mit_partner(eintrag, doppelstunde):
 
 def _speichern():
     try:
-        versionen.festhalten()
+        versionen.festhalten(g.jahr)
         db.session.commit()
     except IntegrityError:
         db.session.rollback()
@@ -131,7 +160,7 @@ def _zeitpunkt(zeit):
 
 
 def _stand():
-    version = versionen.aktuelle_version()
+    version = versionen.aktuelle_version(g.jahr)
     if version is None:
         return {"version": "", "zuletzt": ""}
     return {"version": version.name, "zuletzt": _zeitpunkt(version.zuletzt)}
@@ -139,7 +168,7 @@ def _stand():
 
 def _plan(version=None):
     """Aktueller Plan oder der einer alten Version, passend für uebersicht.js."""
-    kuk = alle_kuk()
+    kuk = alle_kuk(g.jahr)
     if version:
         eintraege = [
             {"id": nr, **e} for nr, e in enumerate(versionen.wiederherstellbar(version))
@@ -152,7 +181,7 @@ def _plan(version=None):
         ]
     felder = version.felder if version else [
         {"fachgruppe_id": fg, "tag": tag, "stunde": stunde, "fach": fach}
-        for (fg, tag, stunde), fach in alle_felder().items()
+        for (fg, tag, stunde), fach in alle_felder(g.jahr).items()
     ]
     belegt = Counter()
     for e in eintraege:
@@ -170,6 +199,19 @@ def _plan(version=None):
     }
 
 
+# --- Adressen ohne Schuljahr ----------------------------------------------
+
+@start.get("/")
+def index():
+    return redirect(url_for("main.uebersicht", jahr=schuljahre.aktuelles_jahr()))
+
+
+@start.get("/kuk/<int:kuk_id>")
+def altes_lesezeichen(kuk_id):
+    kuk = db.get_or_404(Kuk, kuk_id)
+    return redirect(url_for("main.kuk_plan", jahr=kuk.schuljahr, kuk_id=kuk.id))
+
+
 # --- Übersicht ------------------------------------------------------------
 
 @bp.get("/")
@@ -183,27 +225,28 @@ def uebersicht():
 # --- Export ---------------------------------------------------------------
 
 def _download(inhalt, name, endung):
-    datei = secure_filename(f"Stundenplan_{name}_{versionen.jetzt():%Y-%m-%d}") + f".{endung}"
+    jahr = jahr_name(g.jahr).replace("/", "-")
+    datei = secure_filename(f"Stundenplan_{jahr}_{name}_{versionen.jetzt():%Y-%m-%d}") + f".{endung}"
     typ = {"csv": "text/csv; charset=utf-8", "pdf": "application/pdf"}[endung]
     return Response(inhalt, content_type=typ, headers={
         "Content-Disposition": f'attachment; filename="{datei}"'})
 
 
 def _standzeile():
-    stand = _stand()
+    stand, jahr = _stand(), f"Schuljahr {jahr_name(g.jahr)}"
     if not stand["version"]:
-        return "Noch keine Einträge"
-    return f"Version {stand['version']} · zuletzt bearbeitet: {stand['zuletzt']}"
+        return f"{jahr} · noch keine Einträge"
+    return f"{jahr} · Version {stand['version']} · zuletzt bearbeitet: {stand['zuletzt']}"
 
 
 @bp.get("/export/uebersicht.<any(csv, pdf):endung>")
 def export_uebersicht(endung):
     """Alle verplanten Stunden der Fachgruppen, ohne fixe Stunden."""
     eintraege = sorted(
-        (e for k in alle_kuk() for e in k.eintraege if not e.ist_fix),
+        (e for k in alle_kuk(g.jahr) for e in k.eintraege if not e.ist_fix),
         key=lambda e: (e.fachgruppe_id, e.tag, e.stunde, e.kuk.kuerzel.casefold(), e.woche),
     )
-    fachgruppen, felder = alle_fachgruppen(), alle_felder()
+    fachgruppen, felder = alle_fachgruppen(), alle_felder(g.jahr)
     if endung == "csv":
         inhalt = export.uebersicht_csv(fachgruppen, eintraege, felder)
     else:
@@ -214,15 +257,15 @@ def export_uebersicht(endung):
 @bp.get("/export/kuk/<int:kuk_id>.<any(csv, pdf):endung>")
 def export_kuk(kuk_id, endung):
     """Plan einer Person mit fixen Stunden."""
-    kuk = db.get_or_404(Kuk, kuk_id)
+    kuk = _aus_diesem_jahr(Kuk, kuk_id)
     eintraege = sorted(kuk.eintraege, key=lambda e: (e.tag, e.stunde, e.woche))
     if endung == "csv":
-        inhalt = export.kuk_csv(eintraege, alle_felder())
+        inhalt = export.kuk_csv(eintraege, alle_felder(g.jahr))
     else:
         werte = (("Wochenstunden", kuk.wochenstunden), ("fix", kuk.fix),
                  ("verplant", kuk.verplant), ("frei", kuk.rest))
         summen = " · ".join(f"{n}: {w:g}".replace(".", ",") for n, w in werte)
-        inhalt = export.kuk_pdf(kuk, eintraege, alle_felder(), f"{summen} · {_standzeile()}")
+        inhalt = export.kuk_pdf(kuk, eintraege, alle_felder(g.jahr), f"{summen} · {_standzeile()}")
     return _download(inhalt, kuk.kuerzel, endung)
 
 
@@ -236,7 +279,7 @@ def stunden():
             sum(e.wert for e in k.eintraege if e.fachgruppe_id == fg.id)
             for fg in fachgruppen
         ]}
-        for k in alle_kuk()
+        for k in alle_kuk(g.jahr)
     ]
     return render_template("stunden.html", zeilen=zeilen, fachgruppen=fachgruppen)
 
@@ -245,13 +288,15 @@ def stunden():
 
 @bp.get("/versionen")
 def versionen_liste():
-    alle = db.session.scalars(db.select(Version).order_by(Version.id.desc())).all()
+    alle = db.session.scalars(
+        db.select(Version).where(Version.schuljahr == g.jahr).order_by(Version.id.desc())
+    ).all()
     return render_template("versionen.html", versionen=alle, zeitpunkt=_zeitpunkt)
 
 
 @bp.get("/versionen/<int:version_id>")
 def version_ansehen(version_id):
-    version = db.get_or_404(Version, version_id)
+    version = _aus_diesem_jahr(Version, version_id)
     return render_template(
         "uebersicht.html", fachgruppen=alle_fachgruppen(), plan=_plan(version),
         tage=TAGE, stunden=STUNDEN, max_text=MAX_TEXT, version=version,
@@ -262,7 +307,7 @@ def version_ansehen(version_id):
 
 @bp.post("/versionen/<int:version_id>/wiederherstellen")
 def version_wiederherstellen(version_id):
-    version = db.get_or_404(Version, version_id)
+    version = _aus_diesem_jahr(Version, version_id)
     name = version.name
     fehlend = versionen.wiederherstellen(version)
     db.session.commit()
@@ -285,7 +330,7 @@ def _json():
 def _geplanter_eintrag(eintrag_id):
     # Fixe Stunden werden nur auf der Seite der Person bearbeitet.
     e = db.session.get(Eintrag, eintrag_id)
-    if e is None or e.ist_fix:
+    if e is None or e.ist_fix or e.kuk.schuljahr != g.jahr:
         raise Eingabefehler("Der Eintrag wurde inzwischen gelöscht.", 404)
     return e
 
@@ -293,7 +338,7 @@ def _geplanter_eintrag(eintrag_id):
 @bp.errorhandler(Eingabefehler)
 def _eingabefehler(fehler):
     db.session.rollback()
-    if request.path.startswith("/api/"):
+    if request.endpoint.startswith("main.api_"):
         return jsonify(fehler=str(fehler)), fehler.status
     flash(str(fehler), "error")
     return redirect(_zurueck())
@@ -302,7 +347,7 @@ def _eingabefehler(fehler):
 def _zurueck():
     """Seite, auf der das fehlerhafte Formular stand."""
     if request.endpoint in ("main.fix_speichern", "main.fix_loeschen"):
-        return url_for("main.kuk_plan", **request.view_args)
+        return url_for("main.kuk_plan", kuk_id=request.view_args["kuk_id"])
     if request.endpoint == "main.kuk_bearbeiten":
         return request.path
     return url_for("main.einstellungen")
@@ -318,7 +363,7 @@ def api_anlegen():
     """Setzt die Doppelstunde. Ist zum Termin nur Woche A oder B frei, dann diese."""
     daten = _json()
     kuk = db.session.get(Kuk, _ganzzahl(daten.get("kuk_id")))
-    if kuk is None:
+    if kuk is None or kuk.schuljahr != g.jahr:
         raise Eingabefehler("Diese Person gibt es nicht mehr.", 404)
     fg = _fachgruppe(daten)
     tag, stunde = _termin(daten)
@@ -384,10 +429,10 @@ def api_loeschen(eintrag_id):
 
 @bp.get("/kuk/<int:kuk_id>")
 def kuk_plan(kuk_id):
-    kuk = db.get_or_404(Kuk, kuk_id)
+    kuk = _aus_diesem_jahr(Kuk, kuk_id)
     return render_template(
         "kuk_plan.html", kuk=kuk, tage=TAGE, stunden=STUNDEN, max_text=MAX_TEXT,
-        partner_stunde=partner_stunde, stand=_stand(), felder=alle_felder(),
+        partner_stunde=partner_stunde, stand=_stand(), felder=alle_felder(g.jahr),
     )
 
 
@@ -401,7 +446,7 @@ def _fixe_stunde(kuk):
 @bp.post("/kuk/<int:kuk_id>/fix")
 def fix_speichern(kuk_id):
     """Fixe Stunde oder Doppelstunde anlegen, mit eintrag_id eine vorhandene ändern."""
-    kuk = db.get_or_404(Kuk, kuk_id)
+    kuk = _aus_diesem_jahr(Kuk, kuk_id)
     woche, text = _woche(request.form), _text(request.form)
     doppelstunde = "doppelstunde" in request.form
     if request.form.get("eintrag_id"):
@@ -419,7 +464,7 @@ def fix_speichern(kuk_id):
 
 @bp.post("/kuk/<int:kuk_id>/fix/loeschen")
 def fix_loeschen(kuk_id):
-    kuk = db.get_or_404(Kuk, kuk_id)
+    kuk = _aus_diesem_jahr(Kuk, kuk_id)
     for b in _mit_partner(_fixe_stunde(kuk), "doppelstunde" in request.form):
         db.session.delete(b)
     _speichern()
@@ -443,7 +488,7 @@ def _kuk_aus_formular(kuk):
         raise Eingabefehler("Bitte die Wochenstunden als Zahl angeben.")
     if not 0 <= wochenstunden <= 40:
         raise Eingabefehler("Die Wochenstunden müssen zwischen 0 und 40 liegen.")
-    for andere in alle_kuk():
+    for andere in alle_kuk(g.jahr):
         if andere.id != kuk.id and andere.kuerzel.casefold() == kuerzel.casefold():
             raise Eingabefehler(
                 f"Das Kürzel {kuerzel} ist schon an {andere.name} vergeben."
@@ -452,25 +497,27 @@ def _kuk_aus_formular(kuk):
     kuk.kuerzel, kuk.wochenstunden = kuerzel, wochenstunden
 
 
+def _einstellungen(**eingabe):
+    return render_template(
+        "einstellungen.html", kuk_liste=alle_kuk(g.jahr), fachgruppen=alle_fachgruppen(),
+        moegliche_jahre=schuljahre.moegliche_jahre(), **eingabe,
+    )
+
+
 @bp.get("/einstellungen")
 def einstellungen():
-    return render_template(
-        "einstellungen.html", kuk_liste=alle_kuk(), fachgruppen=alle_fachgruppen()
-    )
+    return _einstellungen()
 
 
 @bp.post("/einstellungen/kuk")
 def kuk_anlegen():
-    kuk = Kuk()
+    kuk = Kuk(schuljahr=g.jahr)
     try:
         _kuk_aus_formular(kuk)
     except Eingabefehler as fehler:
         # Seite direkt ausliefern, damit die Eingaben erhalten bleiben.
         flash(str(fehler), "error")
-        return render_template(
-            "einstellungen.html", kuk_liste=alle_kuk(),
-            fachgruppen=alle_fachgruppen(), eingabe=request.form,
-        ), 400
+        return _einstellungen(eingabe=request.form), 400
     db.session.add(kuk)
     db.session.commit()
     flash(f"{kuk.name} wurde angelegt.", "success")
@@ -479,7 +526,7 @@ def kuk_anlegen():
 
 @bp.route("/einstellungen/kuk/<int:kuk_id>", methods=["GET", "POST"])
 def kuk_bearbeiten(kuk_id):
-    kuk = db.get_or_404(Kuk, kuk_id)
+    kuk = _aus_diesem_jahr(Kuk, kuk_id)
     if request.method == "POST":
         _kuk_aus_formular(kuk)
         db.session.commit()
@@ -490,12 +537,37 @@ def kuk_bearbeiten(kuk_id):
 
 @bp.post("/einstellungen/kuk/<int:kuk_id>/loeschen")
 def kuk_loeschen(kuk_id):
-    kuk = db.get_or_404(Kuk, kuk_id)
+    kuk = _aus_diesem_jahr(Kuk, kuk_id)
     name = kuk.name
     db.session.delete(kuk)
     _speichern()
-    flash(f"{name} wurde gelöscht.", "success")
+    flash(f"{name} wurde aus dem Schuljahr {jahr_name(g.jahr)} gelöscht.", "success")
     return redirect(url_for("main.einstellungen"))
+
+
+@bp.post("/einstellungen/schuljahr")
+def schuljahr_anlegen():
+    """Neues Schuljahr auf Grundlage des gerade geöffneten."""
+    neu = _ganzzahl(request.form.get("neu"))
+    if neu not in schuljahre.moegliche_jahre():
+        raise Eingabefehler("Dieses Schuljahr lässt sich nicht anlegen oder gibt es schon.")
+    schuljahre.anlegen(neu, vorlage=g.jahr, mit_plan=request.form.get("umfang") == "alles")
+    db.session.commit()
+    flash(f"Das Schuljahr {jahr_name(neu)} wurde angelegt. Du bist jetzt darin.", "success")
+    return redirect(url_for("main.uebersicht", jahr=neu))
+
+
+@bp.post("/einstellungen/schuljahr/loeschen")
+def schuljahr_loeschen():
+    name = jahr_name(g.jahr)
+    if request.form.get("bestaetigung", "").strip() != name:
+        raise Eingabefehler(f"Nicht gelöscht: Bitte zur Bestätigung {name} eintippen.")
+    if len(schuljahre.alle_jahre()) == 1:
+        raise Eingabefehler("Das einzige Schuljahr lässt sich nicht löschen.")
+    schuljahre.loeschen(g.jahr)
+    db.session.commit()
+    flash(f"Das Schuljahr {name} wurde gelöscht.", "success")
+    return redirect(url_for("start.index"))
 
 
 @bp.post("/einstellungen/sichern")

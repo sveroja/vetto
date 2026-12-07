@@ -1,11 +1,37 @@
+import json
 import sqlite3
-from datetime import datetime
+from datetime import date, datetime
 
 import pytest
 
-from app import create_app, versionen
+from flask.testing import FlaskClient
+from sqlalchemy import inspect
+
+from app import create_app as echte_app, models, versionen
 from app.extensions import db
 from app.models import Eintrag, Kuk
+
+
+class Client(FlaskClient):
+    """Setzt das Schuljahr vor jede Adresse, damit die Tests kurz bleiben."""
+
+    jahr = "/2026"
+
+    def open(self, *args, **kwargs):
+        if args and isinstance(args[0], str) and not kwargs.pop("ohne_jahr", False):
+            args = (self.jahr + args[0], *args[1:])
+        return super().open(*args, **kwargs)
+
+
+def create_app(**optionen):
+    app = echte_app(**optionen)
+    app.test_client_class = Client
+    return app
+
+
+@pytest.fixture(autouse=True)
+def schuljahr_2026(monkeypatch):
+    monkeypatch.setattr(models, "heutiges_schuljahr", lambda: 2026)
 
 
 @pytest.fixture
@@ -368,42 +394,91 @@ def test_stundenverteilung(client):
     assert werte == ["2", "0", "3,5", "0", "1", "6,5", "10", "3,5"]
 
 
-@pytest.mark.parametrize("mit_fach", [False, True])
-def test_fach_wandert_von_eintrag_ins_feld(tmp_path, mit_fach):
-    """Beide bisher veröffentlichten Stände: ohne Fach und mit Fach am Eintrag."""
-    optionen = {"instance_dir": tmp_path, "WTF_CSRF_ENABLED": False}
-    app = create_app(**optionen)
-    c = app.test_client()
-    for kuerzel in ("A", "B", "C"):
-        anlegen(c, kuerzel=kuerzel)
-    for kuk in (1, 2, 3):
-        setzen(c, kuk=kuk)
+def alte_datenbank(pfad, stand):
+    """Die drei Schemata, die vor den Schuljahren veröffentlicht waren."""
+    fach = ", fach VARCHAR(4) DEFAULT '' NOT NULL" if stand == "fach am eintrag" else ""
+    felder = ", felder JSON NOT NULL" if stand == "fach am feld" else ""
+    con = sqlite3.connect(pfad)
+    con.executescript(f"""
+        CREATE TABLE fachgruppe (id INTEGER NOT NULL PRIMARY KEY, name VARCHAR(60) NOT NULL);
+        CREATE TABLE kuk (id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, vorname VARCHAR(60) NOT NULL,
+            nachname VARCHAR(60) NOT NULL, kuerzel VARCHAR(6) NOT NULL, wochenstunden FLOAT NOT NULL,
+            UNIQUE (kuerzel));
+        CREATE TABLE eintrag (id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, kuk_id INTEGER NOT NULL,
+            fachgruppe_id INTEGER, tag INTEGER NOT NULL, stunde INTEGER NOT NULL,
+            woche VARCHAR(1) NOT NULL, text VARCHAR(60) NOT NULL{fach},
+            CONSTRAINT uq_kuk_termin_woche UNIQUE (kuk_id, tag, stunde, woche),
+            FOREIGN KEY(kuk_id) REFERENCES kuk (id), FOREIGN KEY(fachgruppe_id) REFERENCES fachgruppe (id));
+        CREATE TABLE version (id INTEGER NOT NULL PRIMARY KEY, beginn DATETIME NOT NULL,
+            zuletzt DATETIME NOT NULL, nummer INTEGER NOT NULL, offen BOOLEAN NOT NULL,
+            notiz VARCHAR(100) NOT NULL, eintraege JSON NOT NULL{felder});
+        INSERT INTO fachgruppe VALUES (1, 'IT'), (2, 'b'), (3, 'c'), (4, 'd');
+        INSERT INTO kuk VALUES (1, 'V', 'A', 'A', 10), (2, 'V', 'B', 'B', 10), (3, 'V', 'C', 'C', 10),
+            (9, 'V', 'weg', 'X', 10);
+        DELETE FROM kuk WHERE id = 9;
+        INSERT INTO eintrag (kuk_id, fachgruppe_id, tag, stunde, woche, text)
+            VALUES (1, 1, 0, 1, '', 'x'), (2, 1, 0, 1, '', ''), (3, 1, 0, 1, '', ''), (3, NULL, 1, 1, 'A', '');
+    """)
+    if fach:
+        con.execute("UPDATE eintrag SET fach = CASE kuk_id WHEN 1 THEN 'EN' ELSE 'LF' END "
+                    "WHERE fachgruppe_id = 1")
+    if felder:
+        con.executescript("""
+            CREATE TABLE feld (fachgruppe_id INTEGER NOT NULL, tag INTEGER NOT NULL,
+                stunde INTEGER NOT NULL, fach VARCHAR(4) NOT NULL,
+                PRIMARY KEY (fachgruppe_id, tag, stunde),
+                FOREIGN KEY(fachgruppe_id) REFERENCES fachgruppe (id));
+            INSERT INTO feld VALUES (1, 0, 1, 'LF');
+        """)
+    con.row_factory = sqlite3.Row
+    zeilen = [dict(z) for z in con.execute("SELECT * FROM eintrag ORDER BY kuk_id, tag, stunde")]
+    for z in zeilen:
+        del z["id"]
+    werte = ["2026-12-07 10:00:00.000000"] * 2 + [1, 1, "", json.dumps(zeilen)]
+    if felder:
+        werte.append(json.dumps([{"fachgruppe_id": 1, "tag": 0, "stunde": 1, "fach": "LF"}]))
+    con.execute(f"INSERT INTO version VALUES (1, {', '.join('?' * len(werte))})", werte)
+    con.commit()
+    con.close()
+
+
+def schema(app):
     with app.app_context():
-        for befehl in ("DROP TABLE feld", "ALTER TABLE version DROP COLUMN felder"):
-            db.session.execute(db.text(befehl))
-        if mit_fach:
-            db.session.execute(db.text(
-                "ALTER TABLE eintrag ADD COLUMN fach VARCHAR(4) NOT NULL DEFAULT ''"))
-            db.session.execute(db.text(
-                "UPDATE eintrag SET fach = CASE kuk_id WHEN 1 THEN 'EN' ELSE 'LF' END WHERE stunde = 1"))
-            db.session.execute(db.text(
-                "UPDATE version SET eintraege = (SELECT json_group_array(json_object("
-                "'kuk_id', kuk_id, 'fachgruppe_id', fachgruppe_id, 'tag', tag, 'stunde', stunde,"
-                "'woche', woche, 'text', text, 'fach', fach)) FROM "
-                "(SELECT * FROM eintrag ORDER BY kuk_id, tag, stunde))"))
-        db.session.commit()
+        pruefer = inspect(db.engine)
+        ergebnis = {
+            t: (sorted((c["name"], str(c["type"]), c["nullable"]) for c in pruefer.get_columns(t)),
+                pruefer.get_pk_constraint(t)["constrained_columns"],
+                sorted(u["column_names"] for u in pruefer.get_unique_constraints(t)))
+            for t in pruefer.get_table_names()
+        }
         db.engine.dispose()
+    return ergebnis
+
+
+@pytest.mark.parametrize("stand", ["ohne fach", "fach am eintrag", "fach am feld"])
+def test_veroeffentlichte_datenbanken_werden_umgestellt(tmp_path, stand):
+    alt = tmp_path / "alt"
+    alt.mkdir()
+    alte_datenbank(alt / "stundenplan.db", stand)
+    erwartet = {} if stand == "ohne fach" else {(1, 0, 1): "LF"}  # bei Uneinigkeit die Mehrheit
     for _ in range(2):  # zweiter Start ändert nichts mehr
-        app = create_app(**optionen)
+        app = create_app(instance_dir=alt, WTF_CSRF_ENABLED=False)
         c = app.test_client()
-        assert faecher(c) == ({(1, 0, 1): "LF"} if mit_fach else {})  # Mehrheit
-        assert len(termine(c)) == 6
+        plan = c.get("/api/plan").json
+        assert [(k["id"], k["kuerzel"], k["rest"]) for k in plan["kuk"]] == [
+            (1, "A", 9), (2, "B", 9), (3, "C", 8.5)]
+        assert faecher(c) == erwartet
+        assert plan["stand"]["version"] == "07.12-1"
         with app.app_context():
-            v = versionen.aktuelle_version()
-            assert v.id == 1 and "fach" not in v.eintraege[0]
-            assert (v.eintraege, v.felder) == versionen._schnappschuss()
-            db.engine.dispose()
-    assert (tmp_path / "stundenplan.db.vor-fach-im-feld.bak").exists()
+            v = versionen.aktuelle_version(2026)
+            assert (v.eintraege, v.felder) == versionen._schnappschuss(2026)
+    assert schema(app) == schema(create_app(instance_dir=tmp_path / "neu"))
+    assert (alt / "stundenplan.db.vor-schuljahr.bak").exists()
+    # IDs gelöschter KuK werden auch nach der Umstellung nicht wiederverwendet
+    anlegen(c, kuerzel="NEU")
+    assert max(k["id"] for k in c.get("/api/plan").json["kuk"]) == 10
+    with app.app_context():
+        db.engine.dispose()
 
 
 def test_export_csv(client):
@@ -414,7 +489,7 @@ def test_export_csv(client):
     feld_setzen(client, "LF", stunde=5)
     client.post("/kuk/1/fix", data={"tag": 4, "stunde": 1, "text": "Metall"})
     antwort = client.get("/export/uebersicht.csv")
-    assert "Stundenplan_Uebersicht_" in antwort.headers["Content-Disposition"]
+    assert "Stundenplan_2026-27_Uebersicht_" in antwort.headers["Content-Disposition"]
     assert antwort.data.startswith(b"\xef\xbb\xbf")
     zeilen = antwort.data.decode("utf-8-sig").splitlines()
     assert zeilen[1:] == [
@@ -506,3 +581,113 @@ def test_sicherung_nimmt_umstellungskopien_mit(mit_sicherung):
 def test_ohne_sicherungsordner(client):
     assert "Nicht eingerichtet" in client.get("/einstellungen").text
     assert client.post("/einstellungen/sichern").status_code == 302
+
+
+def neues_jahr(client, jahr=2027, umfang="kuk"):
+    return client.post("/einstellungen/schuljahr", data={"neu": jahr, "umfang": umfang})
+
+
+@pytest.fixture
+def client27(app):
+    client = app.test_client()
+    client.jahr = "/2027"
+    return client
+
+
+def plan_inhalt(client):
+    plan = client.get("/api/plan").json
+    kuerzel = {k["id"]: k["kuerzel"] for k in plan["kuk"]}
+    return sorted((kuerzel[e["kuk_id"]], e["fachgruppe_id"] or 0, e["tag"], e["stunde"],
+                   e["woche"], e["text"]) for e in plan["eintraege"])
+
+
+def test_adressen_ohne_schuljahr(client):
+    anlegen(client)
+    assert client.get("/", ohne_jahr=True).location == "/2026/"
+    assert client.get("/kuk/1", ohne_jahr=True).location == "/2026/kuk/1"
+    assert client.get("/2031/", ohne_jahr=True).status_code == 404
+
+
+def test_neues_schuljahr_nur_kuk(client, client27):
+    anlegen(client)
+    setzen(client)
+    feld_setzen(client, "LF")
+    assert neues_jahr(client).location == "/2027/"
+    plan = client27.get("/api/plan").json
+    assert [(k["kuerzel"], k["rest"]) for k in plan["kuk"]] == [("AHO", 2.5)]
+    assert plan["eintraege"] == plan["felder"] == [] and plan["stand"]["version"] == ""
+    # Ohne Angabe öffnet sich weiter das laufende Schuljahr
+    assert client.get("/", ohne_jahr=True).location == "/2026/"
+    neues_jahr(client)  # gibt es schon
+    assert len(client27.get("/api/plan").json["kuk"]) == 1
+
+
+def test_neues_schuljahr_als_kopie(client, client27):
+    anlegen(client)
+    setzen(client)
+    client.patch(f"/api/eintraege/{eintrag_id(client, 1)}", json={
+        "text": "IT25", "woche": "B", "fach": "EN", "doppelstunde": True})
+    client.post("/kuk/1/fix", data={"tag": 4, "stunde": 1, "text": "Metall"})
+    vorher = plan_inhalt(client)
+    neues_jahr(client, umfang="alles")
+    assert plan_inhalt(client27) == vorher and faecher(client27) == faecher(client)
+    assert "Kopie von 2026/27" in client27.get("/versionen").text
+
+
+def test_schuljahre_sind_unabhaengig(client, client27, uhr):
+    anlegen(client)
+    setzen(client)
+    feld_setzen(client, "LF")
+    neues_jahr(client, umfang="alles")
+    vorher = client.get("/api/plan").json
+    uhr(12, 7, 12, 0)
+    # Deputat ändern, planen, Fach ändern, Version zurückholen, Person löschen
+    client27.post("/einstellungen/kuk/2", data={
+        "vorname": "Anna", "nachname": "Neu", "kuerzel": "AHO", "wochenstunden": "20"})
+    setzen(client27, kuk=2, tag=3)
+    feld_setzen(client27, "WIPO")
+    client27.post("/versionen/2/wiederherstellen")
+    assert faecher(client27) == {(1, 0, 1): "LF"} and len(termine(client27)) == 2
+    client27.post("/einstellungen/kuk/2/loeschen")
+    assert client27.get("/api/plan").json["kuk"] == []
+    assert client.get("/api/plan").json == vorher
+
+
+def test_kein_zugriff_ueber_das_falsche_schuljahr(client, client27):
+    anlegen(client)
+    setzen(client)
+    neues_jahr(client)
+    eid = eintrag_id(client, 1)
+    assert setzen(client27, kuk=1, tag=2).status_code == 404
+    assert client27.patch(f"/api/eintraege/{eid}", json={"text": "x"}).status_code == 404
+    assert client27.delete(f"/api/eintraege/{eid}").status_code == 404
+    for url in ("/kuk/1", "/einstellungen/kuk/1", "/versionen/1", "/export/kuk/1.csv"):
+        assert client.get(url).status_code == 200
+        assert client27.get(url).status_code == 404
+    assert client27.post("/versionen/1/wiederherstellen").status_code == 404
+    assert client27.post("/einstellungen/kuk/1/loeschen").status_code == 404
+    assert len(termine(client)) == 2
+
+
+def test_schuljahr_loeschen(client, client27, app):
+    anlegen(client)
+    setzen(client)
+    vorher = client.get("/api/plan").json
+    client.post("/einstellungen/schuljahr/loeschen", data={"bestaetigung": "2026/27"})
+    assert client.get("/").status_code == 200  # das einzige bleibt
+    neues_jahr(client, umfang="alles")
+    client27.post("/einstellungen/schuljahr/loeschen", data={"bestaetigung": "ja"})
+    assert client27.get("/").status_code == 200
+    client27.post("/einstellungen/schuljahr/loeschen", data={"bestaetigung": "2027/28"})
+    assert client27.get("/").status_code == 404
+    assert client.get("/api/plan").json == vorher
+    with app.app_context():
+        assert db.session.query(Kuk).count() == 1 and db.session.query(Eintrag).count() == 2
+
+
+def test_schuljahr_beginnt_im_august(monkeypatch):
+    monkeypatch.undo()
+    for tag, jahr in ((date(2027, 7, 31), 2026), (date(2027, 8, 1), 2027)):
+        monkeypatch.setattr(models, "date", type("D", (), {"today": staticmethod(lambda t=tag: t)}))
+        assert models.heutiges_schuljahr() == jahr
+    assert models.jahr_name(2099) == "2099/00"

@@ -4,6 +4,7 @@
 "use strict";
 
 const planDaten = document.getElementById("plan-daten");
+const API = planDaten.dataset.api; // enthält das Schuljahr
 const nurLesen = Boolean(planDaten.dataset.nurLesen); // alte Version ansehen
 let plan = JSON.parse(planDaten.textContent);
 let gezogen = null; // { kuk_id, eintrag_id?, partner_id?, woche? } während des Ziehens
@@ -158,7 +159,7 @@ async function aendern(methode, url, daten) {
 }
 
 async function aktualisieren() {
-  const antwort = await fetch("/api/plan").catch(() => null);
+  const antwort = await fetch(`${API}/plan`).catch(() => null);
   if (!antwort || !antwort.ok) return;
   const neu = await antwort.json();
   if (gezogen) return; // nicht mitten im Ziehen neu zeichnen
@@ -231,12 +232,12 @@ for (const z of zellen) {
   // Belegte Termine lehnt der Server ab und nennt dabei den Grund.
   ablageziel(z, () => true, () => zielfelder(z), ({ kuk_id, eintrag_id }) => {
     const ziel = feldVon(z);
-    if (eintrag_id) aendern("PATCH", `/api/eintraege/${eintrag_id}`, { ...ziel, doppelstunde: true });
-    else aendern("POST", "/api/eintraege", { kuk_id, ...ziel });
+    if (eintrag_id) aendern("PATCH", `${API}/eintraege/${eintrag_id}`, { ...ziel, doppelstunde: true });
+    else aendern("POST", `${API}/eintraege`, { kuk_id, ...ziel });
   });
 }
 ablageziel(pool, () => Boolean(gezogen.eintrag_id), () => [pool], ({ eintrag_id }) => {
-  aendern("DELETE", `/api/eintraege/${eintrag_id}?doppelstunde=1`);
+  aendern("DELETE", `${API}/eintraege/${eintrag_id}?doppelstunde=1`);
 });
 
 // --- Dialog -----------------------------------------------------------------
@@ -263,10 +264,10 @@ formular.addEventListener("submit", async (ev) => {
     text: textfeld.value, fach: formular.elements.fach.value,
     woche: formular.elements.woche.value, doppelstunde: doppelBox.checked,
   };
-  if (await aendern("PATCH", `/api/eintraege/${offen.id}`, daten)) modal.hide();
+  if (await aendern("PATCH", `${API}/eintraege/${offen.id}`, daten)) modal.hide();
 });
 document.getElementById("eintrag-loeschen").addEventListener("click", async () => {
-  const url = `/api/eintraege/${offen.id}?doppelstunde=${doppelBox.checked ? 1 : 0}`;
+  const url = `${API}/eintraege/${offen.id}?doppelstunde=${doppelBox.checked ? 1 : 0}`;
   if (await aendern("DELETE", url)) modal.hide();
 });
 
@@ -293,7 +294,7 @@ feldFormular.addEventListener("submit", async (ev) => {
   const daten = {
     ...offenesFeld, fach: feldFormular.elements.fach.value, doppelstunde: feldDoppelBox.checked,
   };
-  if (await aendern("PUT", "/api/felder", daten)) feldModal.hide();
+  if (await aendern("PUT", `${API}/felder`, daten)) feldModal.hide();
 });
 
 document.body.classList.toggle("nur-lesen", nurLesen);

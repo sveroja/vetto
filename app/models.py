@@ -9,7 +9,12 @@ Eine Doppelstunde (1/2, 3/4, 5/6, 7/8) sind zwei Einträge derselben Person in
 derselben Fachgruppe und Woche. So lässt sich jede Hälfte einzeln ändern.
 
 Das Fach gehört zum Feld im Plan der Fachgruppe und gilt für alle darin.
+
+Schuljahre werden durch das Jahr bezeichnet, in dem sie beginnen: 2026 = 2026/27.
+KuK gibt es pro Schuljahr, Einträge gehören über die KuK zum Schuljahr.
 """
+from datetime import date
+
 from sqlalchemy.orm import selectinload
 
 from .extensions import db
@@ -30,6 +35,20 @@ def partner_stunde(stunde):
     return stunde + 1 if stunde % 2 else stunde - 1
 
 
+def jahr_name(jahr):
+    return f"{jahr}/{(jahr + 1) % 100:02}"
+
+
+def heutiges_schuljahr():
+    """Das Schuljahr beginnt am 1. August."""
+    heute = date.today()
+    return heute.year if heute.month >= 8 else heute.year - 1
+
+
+class Schuljahr(db.Model):
+    beginn = db.Column(db.Integer, primary_key=True, autoincrement=False)
+
+
 class Fachgruppe(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(60), nullable=False)
@@ -38,12 +57,16 @@ class Fachgruppe(db.Model):
 class Kuk(db.Model):
     # IDs nie wiederverwenden: sonst zeigen alte Lesezeichen und alte Versionen
     # nach dem Löschen irgendwann auf eine andere Person.
-    __table_args__ = {"sqlite_autoincrement": True}
+    __table_args__ = (
+        db.UniqueConstraint("schuljahr", "kuerzel", name="uq_schuljahr_kuerzel"),
+        {"sqlite_autoincrement": True},
+    )
 
     id = db.Column(db.Integer, primary_key=True)
+    schuljahr = db.Column(db.ForeignKey("schuljahr.beginn"), nullable=False)
     vorname = db.Column(db.String(60), nullable=False)
     nachname = db.Column(db.String(60), nullable=False)
-    kuerzel = db.Column(db.String(6), nullable=False, unique=True)
+    kuerzel = db.Column(db.String(6), nullable=False)
     wochenstunden = db.Column(db.Float, nullable=False)
 
     eintraege = db.relationship(
@@ -129,6 +152,7 @@ class Eintrag(db.Model):
 class Feld(db.Model):
     """Fach eines Feldes. Felder ohne Fach haben keine Zeile."""
 
+    schuljahr = db.Column(db.ForeignKey("schuljahr.beginn"), primary_key=True)
     fachgruppe_id = db.Column(db.ForeignKey("fachgruppe.id"), primary_key=True)
     tag = db.Column(db.Integer, primary_key=True, autoincrement=False)
     stunde = db.Column(db.Integer, primary_key=True, autoincrement=False)
@@ -139,6 +163,7 @@ class Version(db.Model):
     """Stand aller Einträge und Felder. Enthält bewusst keine Namen, nur IDs der KuK."""
 
     id = db.Column(db.Integer, primary_key=True)
+    schuljahr = db.Column(db.ForeignKey("schuljahr.beginn"), nullable=False)
     beginn = db.Column(db.DateTime, nullable=False)
     zuletzt = db.Column(db.DateTime, nullable=False)
     nummer = db.Column(db.Integer, nullable=False)  # laufend pro Tag
@@ -152,17 +177,18 @@ class Version(db.Model):
         return f"{self.beginn:%d.%m}-{self.nummer}"
 
 
-def alle_kuk():
+def alle_kuk(jahr):
     kuk = db.session.scalars(
-        db.select(Kuk).options(selectinload(Kuk.eintraege))
+        db.select(Kuk).where(Kuk.schuljahr == jahr).options(selectinload(Kuk.eintraege))
     ).all()
     return sorted(kuk, key=lambda k: (k.nachname.casefold(), k.vorname.casefold()))
 
 
-def alle_felder():
+def alle_felder(jahr):
     """{(fachgruppe_id, tag, stunde): fach}"""
     return {
-        (f.fachgruppe_id, f.tag, f.stunde): f.fach for f in db.session.scalars(db.select(Feld))
+        (f.fachgruppe_id, f.tag, f.stunde): f.fach
+        for f in db.session.scalars(db.select(Feld).where(Feld.schuljahr == jahr))
     }
 
 

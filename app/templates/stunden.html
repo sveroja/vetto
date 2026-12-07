@@ -2,7 +2,7 @@
 {% block title %}Stundenverteilung{% endblock %}
 {% macro zahl(wert) %}{% if wert %}{{ wert|stunden }}{% else %}<span class="text-body-tertiary">–</span>{% endif %}{% endmacro %}
 {% block content %}
-<h1 class="h3">Stundenverteilung</h1>
+<h1 class="h3">Stundenverteilung <span class="text-muted">{{ jahr|jahr_name }}</span></h1>
 <p class="text-muted">Wochenstunden pro Person und Fachgruppe. Stunden in Woche A oder B zählen halb.</p>
 {% if zeilen %}
 <div class="table-responsive">

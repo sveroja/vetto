@@ -18,7 +18,7 @@
   frei: <strong class="{{ 'text-danger' if kuk.rest < 0 }}">{{ kuk.rest|stunden }}</strong>
 </p>
 
-{% if stand.version %}<p class="small text-muted mb-2">Version {{ stand.version }} · Plan zuletzt bearbeitet: {{ stand.zuletzt }}</p>{% endif %}
+{% if stand.version %}<p class="small text-muted mb-2">Schuljahr {{ jahr|jahr_name }} · Version {{ stand.version }} · Plan zuletzt bearbeitet: {{ stand.zuletzt }}</p>{% endif %}
 <div class="card">
   <table class="plan plan-person">
     <thead><tr><th scope="col"><span class="visually-hidden">Stunde</span></th>{% for t in tage %}<th scope="col">{{ t }}</th>{% endfor %}</tr></thead>

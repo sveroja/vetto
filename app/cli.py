@@ -2,6 +2,7 @@ import click
 
 from .extensions import db
 from .models import Eintrag, Kuk, alle_fachgruppen, alle_kuk
+from .schuljahre import aktuelles_jahr
 from .versionen import festhalten
 
 # Frei erfundene Personen
@@ -20,11 +21,12 @@ DEMO_KUK = [
 def register_cli(app):
     @app.cli.command("seed-demo")
     def seed_demo():
-        """Erfundene KuK zum Ausprobieren anlegen (nur bei leerer Datenbank)."""
-        if alle_kuk():
+        """Erfundene KuK zum Ausprobieren anlegen (nur wenn das Schuljahr leer ist)."""
+        jahr = aktuelles_jahr()
+        if alle_kuk(jahr):
             raise click.ClickException("Es gibt schon KuK, es wurde nichts geändert.")
         kuk = [
-            Kuk(vorname=v, nachname=n, kuerzel=k, wochenstunden=w)
+            Kuk(schuljahr=jahr, vorname=v, nachname=n, kuerzel=k, wochenstunden=w)
             for v, n, k, w in DEMO_KUK
         ]
         db.session.add_all(kuk)
@@ -46,6 +48,6 @@ def register_cli(app):
                     tag=tag, stunde=stunde, text=text,
                 )
             )
-        festhalten(notiz="Demo-Daten")
+        festhalten(jahr, notiz="Demo-Daten")
         db.session.commit()
         click.echo(f"{len(kuk)} Demo-KuK angelegt.")

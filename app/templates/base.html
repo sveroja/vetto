@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="csrf-token" content="{{ csrf_token() }}">
-  <title>{% block title %}Stundenplan{% endblock %} – {{ app_name }}</title>
+  <title>{% block title %}Stundenplan{% endblock %} – {{ app_name }} {{ jahr|jahr_name }}</title>
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
   <link href="{{ url_for('static', filename='vendor/bootstrap.min.css') }}" rel="stylesheet">
   <link href="{{ url_for('static', filename='app.css') }}" rel="stylesheet">
@@ -20,6 +20,16 @@
     </button>
     <div class="collapse navbar-collapse" id="mainNav">
       <ul class="navbar-nav ms-auto align-items-lg-center">
+        <li class="nav-item dropdown">
+          <a class="nav-link dropdown-toggle fw-bold" href="#" role="button" data-bs-toggle="dropdown" aria-expanded="false">Schuljahr {{ jahr|jahr_name }}</a>
+          <ul class="dropdown-menu">
+            {% for j in alle_jahre|reverse %}
+            <li><a class="dropdown-item {{ 'active' if j == jahr }}" href="{{ url_for('main.uebersicht', jahr=j) }}">{{ j|jahr_name }}{{ ' (aktuell)' if j == aktuelles_jahr }}</a></li>
+            {% endfor %}
+            <li><hr class="dropdown-divider"></li>
+            <li><a class="dropdown-item" href="{{ url_for('main.einstellungen') }}#schuljahr">Neues Schuljahr …</a></li>
+          </ul>
+        </li>
         <li class="nav-item"><a class="nav-link" href="{{ url_for('main.uebersicht') }}">Übersicht</a></li>
         {% if nav_kuk %}
         <li class="nav-item dropdown">
@@ -46,6 +56,12 @@
     <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Schließen"></button>
   </div>
   {% endfor %}
+  {% if jahr != aktuelles_jahr %}
+  <div class="alert alert-info py-2 d-print-none">
+    Du bist im Schuljahr <strong>{{ jahr|jahr_name }}</strong>.
+    <a class="alert-link" href="{{ url_for('main.uebersicht', jahr=aktuelles_jahr) }}">Zum aktuellen Schuljahr {{ aktuelles_jahr|jahr_name }}</a>
+  </div>
+  {% endif %}
   {% if sicherung.fehler %}
   <div class="alert alert-danger py-2 d-print-none" role="alert">
     <strong>Die Sicherungskopie klappt gerade nicht.</strong> {{ sicherung.fehler }}

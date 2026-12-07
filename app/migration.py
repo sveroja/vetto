@@ -6,13 +6,40 @@ from contextlib import closing
 
 from sqlalchemy import inspect, text
 
+from . import models
 from .extensions import db
-from .models import Eintrag, Feld
+from .models import Eintrag
+
+
+# Stand vor Einführung der Schuljahre, nicht das heutige Modell
+FELD_OHNE_SCHULJAHR = """
+    CREATE TABLE feld (
+        fachgruppe_id INTEGER NOT NULL, tag INTEGER NOT NULL, stunde INTEGER NOT NULL,
+        fach VARCHAR(4) NOT NULL, PRIMARY KEY (fachgruppe_id, tag, stunde)
+    )"""
+
+# Tabellen, deren Schlüssel sich mit dem Schuljahr ändern. Siehe models.py.
+KUK_MIT_SCHULJAHR = """
+    CREATE TABLE kuk_neu (
+        id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+        schuljahr INTEGER NOT NULL REFERENCES schuljahr (beginn),
+        vorname VARCHAR(60) NOT NULL, nachname VARCHAR(60) NOT NULL,
+        kuerzel VARCHAR(6) NOT NULL, wochenstunden FLOAT NOT NULL,
+        CONSTRAINT uq_schuljahr_kuerzel UNIQUE (schuljahr, kuerzel)
+    )"""
+FELD_MIT_SCHULJAHR = """
+    CREATE TABLE feld_neu (
+        schuljahr INTEGER NOT NULL REFERENCES schuljahr (beginn),
+        fachgruppe_id INTEGER NOT NULL REFERENCES fachgruppe (id),
+        tag INTEGER NOT NULL, stunde INTEGER NOT NULL, fach VARCHAR(4) NOT NULL,
+        PRIMARY KEY (schuljahr, fachgruppe_id, tag, stunde)
+    )"""
 
 
 def aktualisieren():
     eintrag_mit_woche()
     fach_ins_feld()
+    schuljahr_einfuehren()
 
 
 def _spalten(tabelle):
@@ -77,12 +104,15 @@ def fach_ins_feld():
     with db.engine.connect() as conn:
         conn.execute(text("BEGIN IMMEDIATE"))
         if fach_am_eintrag:
-            Feld.__table__.create(conn, checkfirst=True)
+            conn.execute(text(FELD_OHNE_SCHULJAHR))
             zeilen = conn.execute(text(
                 "SELECT fachgruppe_id, tag, stunde, fach FROM eintrag ORDER BY id"
             )).mappings()
             for feld in _felder_aus(zeilen):
-                conn.execute(Feld.__table__.insert().values(feld))
+                conn.execute(text(
+                    "INSERT INTO feld (fachgruppe_id, tag, stunde, fach) "
+                    "VALUES (:fachgruppe_id, :tag, :stunde, :fach)"
+                ), feld)
             conn.execute(text("ALTER TABLE eintrag DROP COLUMN fach"))
         if version_ohne_felder:
             conn.execute(text("ALTER TABLE version ADD COLUMN felder JSON NOT NULL DEFAULT '[]'"))
@@ -95,4 +125,51 @@ def fach_ins_feld():
                     text("UPDATE version SET eintraege = :e, felder = :f WHERE id = :id"),
                     {"e": json.dumps(eintraege), "f": json.dumps(felder), "id": nr},
                 )
+        conn.commit()
+
+
+def schuljahr_einfuehren():
+    """Alles Bisherige gehört zum laufenden Schuljahr."""
+    kuk = _spalten("kuk")
+    if kuk is None or "schuljahr" in kuk:
+        return
+    _sichern("schuljahr")
+    hat_feld, hat_version = _spalten("feld") is not None, _spalten("version") is not None
+    jahr = int(models.heutiges_schuljahr())
+
+    with db.engine.connect() as conn:
+        conn.execute(text("BEGIN IMMEDIATE"))
+        conn.execute(text("CREATE TABLE schuljahr (beginn INTEGER NOT NULL PRIMARY KEY)"))
+        conn.execute(text("INSERT INTO schuljahr VALUES (:jahr)"), {"jahr": jahr})
+
+        # Zählerstand mitnehmen: IDs gelöschter KuK stehen noch in alten Versionen.
+        zaehler = conn.execute(text(
+            "SELECT coalesce(max(seq), 0) FROM sqlite_sequence WHERE name = 'kuk'"
+        )).scalar()
+        # Neu anlegen, kopieren, umbenennen: so zeigen die Verweise aus eintrag weiter auf kuk.
+        conn.execute(text(KUK_MIT_SCHULJAHR))
+        conn.execute(text(
+            "INSERT INTO kuk_neu (id, schuljahr, vorname, nachname, kuerzel, wochenstunden) "
+            "SELECT id, :jahr, vorname, nachname, kuerzel, wochenstunden FROM kuk"
+        ), {"jahr": jahr})
+        conn.execute(text("DROP TABLE kuk"))
+        conn.execute(text("ALTER TABLE kuk_neu RENAME TO kuk"))
+        conn.execute(text("DELETE FROM sqlite_sequence WHERE name = 'kuk'"))
+        conn.execute(
+            text("INSERT INTO sqlite_sequence (name, seq) VALUES ('kuk', :seq)"), {"seq": zaehler}
+        )
+
+        if hat_feld:
+            conn.execute(text(FELD_MIT_SCHULJAHR))
+            conn.execute(text(
+                "INSERT INTO feld_neu (schuljahr, fachgruppe_id, tag, stunde, fach) "
+                "SELECT :jahr, fachgruppe_id, tag, stunde, fach FROM feld"
+            ), {"jahr": jahr})
+            conn.execute(text("DROP TABLE feld"))
+            conn.execute(text("ALTER TABLE feld_neu RENAME TO feld"))
+        if hat_version:
+            conn.execute(text(
+                "ALTER TABLE version ADD COLUMN schuljahr INTEGER "
+                f"REFERENCES schuljahr (beginn) NOT NULL DEFAULT {jahr}"
+            ))
         conn.commit()

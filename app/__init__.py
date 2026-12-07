@@ -3,7 +3,7 @@ import os
 import secrets
 from pathlib import Path
 
-from flask import Flask
+from flask import Flask, g
 
 from .extensions import csrf, db
 
@@ -43,11 +43,12 @@ def create_app(instance_dir=None, **config) -> Flask:
     db.init_app(app)
     csrf.init_app(app)
 
-    from . import migration, models, versionen
+    from . import migration, models, schuljahre, versionen
     from .cli import register_cli
-    from .routes import bp
+    from .routes import bp, start
     from .sicherung import Sicherung
 
+    app.register_blueprint(start)
     app.register_blueprint(bp)
     register_cli(app)
 
@@ -55,7 +56,8 @@ def create_app(instance_dir=None, **config) -> Flask:
         migration.aktualisieren()
         db.create_all()
         models.fachgruppen_anlegen()
-        versionen.erste_version_anlegen()
+        schuljahre.erstes_anlegen()
+        versionen.erste_version_anlegen(schuljahre.alle_jahre())
 
     sicherung = app.extensions["sicherung"] = Sicherung(
         instance_dir, app.config["BACKUP_DIR"], max(1, app.config["BACKUP_ANZAHL"])
@@ -66,12 +68,17 @@ def create_app(instance_dir=None, **config) -> Flask:
         """25.0 -> 25, 25.5 -> 25,5"""
         return f"{wert:g}".replace(".", ",")
 
+    app.add_template_filter(models.jahr_name)
+
     @app.context_processor
     def _navigation():
         return {
             "app_name": APP_NAME,
             "app_langname": APP_LANGNAME,
-            "nav_kuk": models.alle_kuk(),
+            "nav_kuk": models.alle_kuk(g.jahr),
+            "jahr": g.jahr,
+            "alle_jahre": schuljahre.alle_jahre(),
+            "aktuelles_jahr": schuljahre.aktuelles_jahr(),
             "wochen": models.WOCHEN,
             "faecher": models.FAECHER,
             "sicherung": sicherung,

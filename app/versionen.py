@@ -17,28 +17,35 @@ def jetzt():
     return datetime.now().replace(microsecond=0)
 
 
-def aktuelle_version():
-    return db.session.scalar(db.select(Version).order_by(Version.id.desc()).limit(1))
+def aktuelle_version(jahr):
+    return db.session.scalar(
+        db.select(Version).where(Version.schuljahr == jahr).order_by(Version.id.desc()).limit(1)
+    )
 
 
-def _zeilen(modell, namen, sortierung):
-    abfrage = db.select(*(getattr(modell, n) for n in namen)).order_by(
+def _eintraege_aus(jahr):
+    return Eintrag.kuk_id.in_(db.select(Kuk.id).where(Kuk.schuljahr == jahr))
+
+
+def _zeilen(modell, namen, bedingung, sortierung):
+    abfrage = db.select(*(getattr(modell, n) for n in namen)).where(bedingung).order_by(
         *(getattr(modell, n) for n in sortierung)
     )
     return [dict(zip(namen, z)) for z in db.session.execute(abfrage)]
 
 
-def _schnappschuss():
+def _schnappschuss(jahr):
     return (
-        _zeilen(Eintrag, EINTRAG_SPALTEN, ("kuk_id", "tag", "stunde", "woche")),
-        _zeilen(Feld, FELD_SPALTEN, ("fachgruppe_id", "tag", "stunde")),
+        _zeilen(Eintrag, EINTRAG_SPALTEN, _eintraege_aus(jahr),
+                ("kuk_id", "tag", "stunde", "woche")),
+        _zeilen(Feld, FELD_SPALTEN, Feld.schuljahr == jahr, ("fachgruppe_id", "tag", "stunde")),
     )
 
 
-def festhalten(notiz="", neu=False, offen=True):
-    """Hält den aktuellen Stand fest. Der Aufrufer macht den Commit."""
+def festhalten(jahr, notiz="", neu=False, offen=True):
+    """Hält den aktuellen Stand des Schuljahres fest. Der Aufrufer macht den Commit."""
     db.session.flush()
-    stand, zeit, letzte = _schnappschuss(), jetzt(), aktuelle_version()
+    stand, zeit, letzte = _schnappschuss(jahr), jetzt(), aktuelle_version(jahr)
     if stand == ((letzte.eintraege, letzte.felder) if letzte else ([], [])):
         return  # nichts am Plan geändert
     if (letzte and letzte.offen and not neu
@@ -49,30 +56,36 @@ def festhalten(notiz="", neu=False, offen=True):
     if letzte and letzte.beginn.date() == zeit.date():
         nummer = letzte.nummer + 1
     db.session.add(Version(
-        beginn=zeit, zuletzt=zeit, nummer=nummer, offen=offen, notiz=notiz,
+        schuljahr=jahr, beginn=zeit, zuletzt=zeit, nummer=nummer, offen=offen, notiz=notiz,
         eintraege=stand[0], felder=stand[1],
     ))
 
 
 def wiederherstellbar(version):
     """Einträge der Version ohne die inzwischen gelöschter KuK."""
-    vorhanden = set(db.session.scalars(db.select(Kuk.id)))
+    vorhanden = set(db.session.scalars(
+        db.select(Kuk.id).where(Kuk.schuljahr == version.schuljahr)
+    ))
     return [e for e in version.eintraege if e["kuk_id"] in vorhanden]
 
 
 def wiederherstellen(version):
     """Ersetzt den Plan. Der bisherige Stand bleibt als eigene Version erhalten."""
-    eintraege = wiederherstellbar(version)
-    db.session.execute(db.delete(Eintrag))
-    db.session.execute(db.delete(Feld))
+    jahr, eintraege = version.schuljahr, wiederherstellbar(version)
+    db.session.execute(
+        db.delete(Eintrag).where(_eintraege_aus(jahr)),
+        execution_options={"synchronize_session": False},
+    )
+    db.session.execute(db.delete(Feld).where(Feld.schuljahr == jahr))
     db.session.add_all(Eintrag(**e) for e in eintraege)
-    db.session.add_all(Feld(**f) for f in version.felder)
-    festhalten(notiz=f"Wiederhergestellt aus {version.name}", neu=True)
+    db.session.add_all(Feld(schuljahr=jahr, **f) for f in version.felder)
+    festhalten(jahr, notiz=f"Wiederhergestellt aus {version.name}", neu=True)
     return len(version.eintraege) - len(eintraege)
 
 
-def erste_version_anlegen():
+def erste_version_anlegen(jahre):
     """Sichert den Plan aus der Zeit vor der Versionierung."""
-    if aktuelle_version() is None:
-        festhalten(notiz="Stand bei Einführung der Versionen", offen=False)
-        db.session.commit()
+    for jahr in jahre:
+        if aktuelle_version(jahr) is None:
+            festhalten(jahr, notiz="Stand bei Einführung der Versionen", offen=False)
+    db.session.commit()
