@@ -54,6 +54,9 @@
   display: inline-flex; width: auto; max-width: calc(100% - 2px); margin: 1px; padding: .05rem .3rem; font-size: .8rem;
   background: #fff; border-color: #8595a5; color: #1d2b38; vertical-align: top;
 }
+.zelle .chip.eigenes-fach {
+  background: var(--flaeche); border-color: var(--rand); color: var(--schrift); box-shadow: 0 0 0 1px #fff;
+}
 /* Text rutscht in schmalen Spalten unter das Kürzel statt abgeschnitten zu werden */
 .zelle .chip { flex-wrap: wrap; gap: 0 .3rem; }
 .zelle .chip-name { order: 1; flex: 0 1 auto; max-width: 100%; }
@@ -68,6 +71,9 @@
 .rest.voll { background: #6c757d; }
 .rest.drueber { background: #c92a2a; }
 .zelle .anzahl { font-size: .7rem; font-variant-numeric: tabular-nums; }
+
+.export-liste { columns: 14rem; }
+.export-liste .form-check { break-inside: avoid; }
 
 /* --- Plan einer Person --- */
 .plan-person td { height: 3.4rem; padding: 2px; vertical-align: top; }

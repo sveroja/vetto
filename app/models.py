@@ -8,7 +8,8 @@ Woche A oder B zählen halb.
 Eine Doppelstunde (1/2, 3/4, 5/6, 7/8) sind zwei Einträge derselben Person in
 derselben Fachgruppe und Woche. So lässt sich jede Hälfte einzeln ändern.
 
-Das Fach gehört zum Feld im Plan der Fachgruppe und gilt für alle darin.
+Das Fach eines Feldes im Plan der Fachgruppe gilt für alle darin, die kein
+eigenes Fach haben (siehe fach_von).
 
 Schuljahre werden durch das Jahr bezeichnet, in dem sie beginnen: 2026 = 2026/27.
 KuK gibt es pro Schuljahr, Einträge gehören über die KuK zum Schuljahr.
@@ -127,6 +128,8 @@ class Eintrag(db.Model):
     stunde = db.Column(db.Integer, nullable=False)  # 1-8
     woche = db.Column(db.String(1), nullable=False, default="")  # "", "A" oder "B"
     text = db.Column(db.String(60), nullable=False, default="")
+    # Eigenes Fach der Person, leer = Fach des Feldes
+    fach = db.Column(db.String(4), nullable=False, default="", server_default="")
 
     kuk = db.relationship("Kuk", back_populates="eintraege")
     fachgruppe = db.relationship("Fachgruppe")
@@ -190,6 +193,11 @@ def alle_felder(jahr):
         (f.fachgruppe_id, f.tag, f.stunde): f.fach
         for f in db.session.scalars(db.select(Feld).where(Feld.schuljahr == jahr))
     }
+
+
+def fach_von(eintrag, felder):
+    """Eigenes Fach der Person, sonst das des Feldes. felder wie aus alle_felder()."""
+    return eintrag.fach or felder.get((eintrag.fachgruppe_id, eintrag.tag, eintrag.stunde), "")
 
 
 def alle_fachgruppen():

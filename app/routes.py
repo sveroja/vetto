@@ -7,11 +7,12 @@ from flask import (
 from sqlalchemy.exc import IntegrityError
 from werkzeug.utils import secure_filename
 
-from . import export, schuljahre, versionen
+from . import export, export_excel, schuljahre, versionen
 from .extensions import db
 from .models import (
     FAECHER, STUNDEN, TAGE, WOCHEN, Eintrag, Fachgruppe, Feld, Kuk, Schuljahr,
-    Version, alle_fachgruppen, alle_felder, alle_kuk, jahr_name, partner_stunde,
+    Version, alle_fachgruppen, alle_felder, alle_kuk, fach_von, jahr_name,
+    partner_stunde,
 )
 
 # Das Schuljahr steht in jeder Adresse (/2026/...). So kann man zwei Jahre in zwei
@@ -104,6 +105,11 @@ def _fach(daten):
 
 
 def _feld_setzen(fachgruppe, tag, stunde, fach):
+    """Das Fach gilt für alle im Feld, eigene Fächer einzelner KuK entfallen."""
+    for kuk in alle_kuk(g.jahr):
+        for e in kuk.am(tag, stunde):
+            if e.fachgruppe_id == fachgruppe.id:
+                e.fach = ""
     feld = db.session.get(Feld, (g.jahr, fachgruppe.id, tag, stunde))
     if feld and fach:
         feld.fach = fach
@@ -176,7 +182,8 @@ def _plan(version=None):
     else:
         eintraege = [
             {"id": e.id, "kuk_id": k.id, "fachgruppe_id": e.fachgruppe_id,
-             "tag": e.tag, "stunde": e.stunde, "woche": e.woche, "text": e.text}
+             "tag": e.tag, "stunde": e.stunde, "woche": e.woche, "text": e.text,
+             "fach": e.fach}
             for k in kuk for e in k.eintraege
         ]
     felder = version.felder if version else [
@@ -227,7 +234,10 @@ def uebersicht():
 def _download(inhalt, name, endung):
     jahr = jahr_name(g.jahr).replace("/", "-")
     datei = secure_filename(f"Stundenplan_{jahr}_{name}_{versionen.jetzt():%Y-%m-%d}") + f".{endung}"
-    typ = {"csv": "text/csv; charset=utf-8", "pdf": "application/pdf"}[endung]
+    typ = {
+        "csv": "text/csv; charset=utf-8", "pdf": "application/pdf",
+        "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    }[endung]
     return Response(inhalt, content_type=typ, headers={
         "Content-Disposition": f'attachment; filename="{datei}"'})
 
@@ -239,34 +249,56 @@ def _standzeile():
     return f"{jahr} · Version {stand['version']} · zuletzt bearbeitet: {stand['zuletzt']}"
 
 
-@bp.get("/export/uebersicht.<any(csv, pdf):endung>")
-def export_uebersicht(endung):
-    """Alle verplanten Stunden der Fachgruppen, ohne fixe Stunden."""
-    eintraege = sorted(
+def _kuk_zeile(kuk):
+    werte = (("Wochenstunden", kuk.wochenstunden), ("fix", kuk.fix),
+             ("verplant", kuk.verplant), ("frei", kuk.rest))
+    summen = " · ".join(f"{n}: {w:g}".replace(".", ",") for n, w in werte)
+    return f"{summen} · {_standzeile()}"
+
+
+def _verplante_eintraege():
+    return sorted(
         (e for k in alle_kuk(g.jahr) for e in k.eintraege if not e.ist_fix),
         key=lambda e: (e.fachgruppe_id, e.tag, e.stunde, e.kuk.kuerzel.casefold(), e.woche),
     )
-    fachgruppen, felder = alle_fachgruppen(), alle_felder(g.jahr)
-    if endung == "csv":
-        inhalt = export.uebersicht_csv(fachgruppen, eintraege, felder)
-    else:
-        inhalt = export.uebersicht_pdf(fachgruppen, eintraege, felder, _standzeile())
-    return _download(inhalt, "Uebersicht", endung)
 
 
-@bp.get("/export/kuk/<int:kuk_id>.<any(csv, pdf):endung>")
-def export_kuk(kuk_id, endung):
+@bp.get("/export/uebersicht.csv")
+def export_uebersicht_csv():
+    """Alle verplanten Stunden der Fachgruppen, ohne fixe Stunden."""
+    inhalt = export.uebersicht_csv(
+        alle_fachgruppen(), _verplante_eintraege(), alle_felder(g.jahr))
+    return _download(inhalt, "Uebersicht", "csv")
+
+
+@bp.get("/export/kuk/<int:kuk_id>.csv")
+def export_kuk_csv(kuk_id):
     """Plan einer Person mit fixen Stunden."""
     kuk = _aus_diesem_jahr(Kuk, kuk_id)
     eintraege = sorted(kuk.eintraege, key=lambda e: (e.tag, e.stunde, e.woche))
-    if endung == "csv":
-        inhalt = export.kuk_csv(eintraege, alle_felder(g.jahr))
-    else:
-        werte = (("Wochenstunden", kuk.wochenstunden), ("fix", kuk.fix),
-                 ("verplant", kuk.verplant), ("frei", kuk.rest))
-        summen = " · ".join(f"{n}: {w:g}".replace(".", ",") for n, w in werte)
-        inhalt = export.kuk_pdf(kuk, eintraege, alle_felder(g.jahr), f"{summen} · {_standzeile()}")
-    return _download(inhalt, kuk.kuerzel, endung)
+    return _download(export.kuk_csv(eintraege, alle_felder(g.jahr)), kuk.kuerzel, "csv")
+
+
+@bp.get("/export/auswahl.<any(pdf, xlsx):endung>")
+def export_auswahl(endung):
+    """Gewählte Blätter: ?uebersicht=1&fg=1&fg=2&kuk=5 (Übersicht nur im PDF)"""
+    fachgruppen = alle_fachgruppen()
+    fg_ids, kuk_ids = request.args.getlist("fg"), request.args.getlist("kuk")
+    auswahl = export.Auswahl(
+        uebersicht=endung == "pdf" and "uebersicht" in request.args,
+        fachgruppen=[fg for fg in fachgruppen if str(fg.id) in fg_ids],
+        kuk=[k for k in alle_kuk(g.jahr) if str(k.id) in kuk_ids],
+        alle_fachgruppen=fachgruppen, eintraege=_verplante_eintraege(),
+        felder=alle_felder(g.jahr), stand=_standzeile(), kuk_zeile=_kuk_zeile,
+    )
+    blaetter = auswahl.fachgruppen + auswahl.kuk
+    if not (blaetter or auswahl.uebersicht):
+        raise Eingabefehler("Bitte mindestens ein Blatt für den Export auswählen.")
+    name = "Auswahl"
+    if len(blaetter) == 1 and not auswahl.uebersicht:
+        name = auswahl.kuk[0].kuerzel if auswahl.kuk else auswahl.fachgruppen[0].name
+    inhalt = export.pdf(auswahl) if endung == "pdf" else export_excel.excel(auswahl)
+    return _download(inhalt, name, endung)
 
 
 # --- Stundenverteilung ----------------------------------------------------
@@ -350,6 +382,8 @@ def _zurueck():
         return url_for("main.kuk_plan", kuk_id=request.view_args["kuk_id"])
     if request.endpoint == "main.kuk_bearbeiten":
         return request.path
+    if request.endpoint == "main.export_auswahl":
+        return url_for("main.uebersicht")
     return url_for("main.einstellungen")
 
 
@@ -374,8 +408,8 @@ def api_anlegen():
 
 @bp.patch("/api/eintraege/<int:eintrag_id>")
 def api_aendern(eintrag_id):
-    """Ändert Text und Woche oder verschiebt, auf Wunsch die ganze Doppelstunde.
-    Ein mitgeschicktes Fach gilt für das ganze Feld, also auch für andere darin."""
+    """Ändert Text, Woche und eigenes Fach oder verschiebt, auf Wunsch die ganze
+    Doppelstunde. Das Fach des Feldes ändert api_feld."""
     e = _geplanter_eintrag(eintrag_id)
     daten = _json()
     betroffen = _mit_partner(e, daten.get("doppelstunde") is True)
@@ -399,14 +433,14 @@ def api_aendern(eintrag_id):
         if text is not None:
             b.text = text
         if fach is not None:
-            _feld_setzen(fg, tag, stunde, fach)
+            b.fach = fach
     _speichern()
     return jsonify(_plan())
 
 
 @bp.put("/api/felder")
 def api_feld():
-    """Setzt das Fach eines Feldes, auch wenn noch niemand darin steht."""
+    """Setzt das Fach eines Feldes für alle darin, auch wenn noch niemand darin steht."""
     daten = _json()
     fg, (tag, stunde), fach = _fachgruppe(daten), _termin(daten), _fach(daten)
     _feld_setzen(fg, tag, stunde, fach)
@@ -433,6 +467,7 @@ def kuk_plan(kuk_id):
     return render_template(
         "kuk_plan.html", kuk=kuk, tage=TAGE, stunden=STUNDEN, max_text=MAX_TEXT,
         partner_stunde=partner_stunde, stand=_stand(), felder=alle_felder(g.jahr),
+        fach_von=fach_von,
     )
 
 

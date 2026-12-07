@@ -6,8 +6,9 @@
   <h1 class="h3 mb-0">{{ kuk.name }} <span class="text-muted">({{ kuk.kuerzel }})</span></h1>
   <div class="d-print-none">
     <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.kuk_bearbeiten', kuk_id=kuk.id) }}">bearbeiten</a>
-    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.export_kuk', kuk_id=kuk.id, endung='csv') }}">CSV</a>
-    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.export_kuk', kuk_id=kuk.id, endung='pdf') }}">PDF</a>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.export_kuk_csv', kuk_id=kuk.id) }}">CSV</a>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.export_auswahl', endung='xlsx', kuk=kuk.id) }}">Excel</a>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.export_auswahl', endung='pdf', kuk=kuk.id) }}">PDF</a>
     <button class="btn btn-sm btn-outline-secondary" type="button" onclick="window.print()">drucken</button>
   </div>
 </div>
@@ -39,7 +40,7 @@
             <strong>fix</strong>{% if e.woche %} <em>{{ wochen[e.woche] }}</em>{% endif %}{% if e.text %}<br>{{ e.text }}{% endif %}
           </button>
           {% else %}
-          {% set fach = felder.get((e.fachgruppe_id, tag, s), "") %}
+          {% set fach = fach_von(e, felder) %}
           <div class="block fach-{{ fach or 'ohne' }}"><strong>{{ e.fachgruppe.name }}</strong>{% if e.woche %} <em>{{ wochen[e.woche] }}</em>{% endif %}{% if fach or e.text %}<br>{{ [faecher[fach] if fach, e.text]|select|join(" · ") }}{% endif %}</div>
           {% endif %}
           {% endfor %}

@@ -43,6 +43,10 @@ const partnerVon = (e) => plan.eintraege.find((p) =>
 const fachVon = ({ fachgruppe_id, tag, stunde }) => plan.felder.find((f) =>
   f.fachgruppe_id === fachgruppe_id && f.tag === tag && f.stunde === stunde)?.fach ?? "";
 
+// Name eines Fachs aus der Beschriftung im Feld-Dialog
+const fachName = (fach) =>
+  document.querySelector(`label[for="feld-fach-${fach || "ohne"}"]`).textContent.trim();
+
 const andereHaelfte = (feld) => ({ ...feld, stunde: partnerStunde(feld.stunde) });
 
 const feldVon = (z) => ({
@@ -104,9 +108,10 @@ function zeichnen() {
     z.replaceChildren(...hier.map((e) => {
       const k = kukNachId.get(e.kuk_id);
       // div statt button: Firefox kann Buttons nicht ziehen.
-      const chip = el("div", "chip");
+      const chip = el("div", e.fach ? `chip eigenes-fach fach-${e.fach}` : "chip");
       const anzahl = zahl(inGruppe.get(`${k.id}-${e.fachgruppe_id}`));
-      chip.title = `${k.name}${e.text ? " – " + e.text : ""}${e.woche ? ", Woche " + e.woche : ""} (${anzahl} Std. in dieser Fachgruppe, ${zahl(k.rest)} frei)`;
+      const fachText = e.fach || fach ? `, ${fachName(e.fach || fach)}` : "";
+      chip.title = `${k.name}${fachText}${e.text ? " – " + e.text : ""}${e.woche ? ", Woche " + e.woche : ""} (${anzahl} Std. in dieser Fachgruppe, ${zahl(k.rest)} frei)`;
       chip.append(el("strong", "", k.kuerzel));
       if (e.woche) chip.append(el("span", "woche", e.woche));
       if (e.text) chip.append(el("span", "chip-name", e.text));
@@ -247,13 +252,15 @@ function dialogOeffnen(eintrag, kuk) {
   document.getElementById("eintrag-titel").textContent = `${kuk.name} (${kuk.kuerzel}), ${eintrag.stunde}. Stunde`;
   document.getElementById("eintrag-link").href = kuk.url;
   textfeld.value = eintrag.text;
-  auswaehlen(formular, "fach", fachVon(eintrag));
+  auswaehlen(formular, "fach", eintrag.fach);
+  document.querySelector('label[for="eintrag-fach-ohne"]').textContent =
+    `wie das Feld (${fachName(fachVon(eintrag))})`;
   auswaehlen(formular, "woche", eintrag.woche);
   // Bei unterschiedlichem Inhalt nicht vorauswählen, sonst würde er überschrieben.
   const partner = partnerVon(eintrag);
   document.getElementById("eintrag-doppel-zeile").hidden = !partner;
   doppelBox.checked = Boolean(partner) && partner.text === eintrag.text &&
-    fachVon(partner) === fachVon(eintrag);
+    partner.fach === eintrag.fach;
   modal.show();
 }
 modalEl.addEventListener("shown.bs.modal", () => textfeld.focus());
@@ -280,6 +287,9 @@ function feldDialogOeffnen(z) {
   auswaehlen(feldFormular, "fach", fach);
   // Bei verschiedenen Fächern nicht vorauswählen, sonst würde eins überschrieben.
   feldDoppelBox.checked = fachVon(andereHaelfte(offenesFeld)) === fach;
+  const betroffen = [offenesFeld, andereHaelfte(offenesFeld)];
+  document.getElementById("feld-hinweis").hidden = !plan.eintraege.some((e) => e.fach &&
+    betroffen.some((f) => f.fachgruppe_id === e.fachgruppe_id && f.tag === e.tag && f.stunde === e.stunde));
   feldModal.show();
 }
 if (!nurLesen) {

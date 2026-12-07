@@ -37,17 +37,21 @@ geöffneten: nur mit den KuK oder als vollständige Kopie. Das Schuljahr steht i
 - Stunden gelten jede Woche oder nur in Woche A bzw. B. A und B zählen halb, und eine Person kann
   zum selben Termin in Woche A und B verschieden eingesetzt sein. Ist nur eine der beiden Wochen
   frei, wählt das Ziehen sie automatisch.
-- Das Fach (Lernfeld, Kommunikation, Englisch, WiPo) gehört zum Feld im Plan, nicht zur Person. Es gilt
-  für alle darin, bleibt beim Verschieben von KuK stehen und lässt sich auch in leeren Feldern setzen.
+- Das Fach (Lernfeld, Kommunikation, Englisch, WiPo) gilt für das ganze Feld und lässt sich auch in leeren
+  Feldern setzen. Einzelne KuK können davon abweichen und ein eigenes Fach haben. Beim Verschieben nehmen
+  sie es mit. Wird das Fach des Feldes neu gesetzt, gilt es wieder für alle darin.
 - Die Zahl an einem Eintrag im Plan sind die Stunden der Person in dieser Fachgruppe, links stehen die freien.
 - Frei = Wochenstunden − fixe Stunden − verplante Stunden. Unter 0 ist erlaubt und wird rot.
 
 ## Export
 
-Auf der Übersicht und auf jeder KuK-Seite gibt es CSV und PDF. Das CSV ist eine Liste (eine Zeile pro
-Stunde) mit Semikolon für deutsches Excel. Das PDF der Übersicht enthält erst alle Fachgruppen auf einer
-Seite, dann jede einzeln. Felder mit Fach, aber
-ohne KuK, stehen im CSV mit leerem Namen. Fixe Stunden stehen nur im Export der jeweiligen Person.
+- **PDF und Excel** auf der Übersicht: In einem Auswahlfenster werden die Blätter angehakt, also einzelne
+  Fachgruppen und KuK, im PDF auch die Übersicht aller Fachgruppen auf einer Seite. In Excel ist jedes Blatt
+  ein eigenes Tabellenblatt mit Stundenplan. Auf der Seite einer Person gibt es beides nur für sie.
+- **CSV** ist eine Liste mit einer Zeile pro Stunde und Semikolon für deutsches Excel. Felder mit Fach, aber
+  ohne KuK, stehen mit leerem Namen darin.
+
+Fixe Stunden stehen nur in den Blättern und Listen der jeweiligen Person.
 
 ## Versionen
 

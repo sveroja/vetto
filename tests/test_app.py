@@ -1,7 +1,9 @@
+import io
 import json
 import sqlite3
 from datetime import date, datetime
 
+import openpyxl
 import pytest
 
 from flask.testing import FlaskClient
@@ -353,17 +355,48 @@ def test_fach_gehoert_zum_feld(client):
     anlegen(client, kuerzel="BIR")
     setzen(client, kuk=1)
     setzen(client, kuk=2)
-    # Über eine Person geändert gilt es für das ganze Feld und damit für alle darin
+    for kuk in (1, 2):
+        assert client.get(f"/kuk/{kuk}").text.count('class="block fach-LF"') == 2
+    # Beim Verschieben einer Person bleibt das Fach im Feld
+    client.patch(f"/api/eintraege/{eintrag_id(client, 1)}", json={
+        "fachgruppe_id": 2, "tag": 1, "stunde": 1, "doppelstunde": True})
+    assert faecher(client) == {(1, 0, 1): "LF", (1, 0, 2): "LF"}
+    assert client.get("/kuk/1").text.count('class="block fach-ohne"') == 2
+    feld_setzen(client, "", stunde=2)
+    assert faecher(client) == {(1, 0, 1): "LF"}
+    assert feld_setzen(client, "Sport").status_code == 400
+
+
+def test_eigenes_fach_einer_person(client):
+    anlegen(client)
+    anlegen(client, kuerzel="BIR")
+    setzen(client, kuk=1)
+    setzen(client, kuk=2)
+    setzen(client, kuk=2, fg=2, tag=3)
+    feld_setzen(client, "LF", doppelstunde=True)
     url = f"/api/eintraege/{eintrag_id(client, 1)}"
     client.patch(url, json={"fach": "WIPO", "doppelstunde": True})
-    for kuk in (1, 2):
-        assert client.get(f"/kuk/{kuk}").text.count('class="block fach-WIPO"') == 2
-    # Beim Verschieben einer Person bleibt das Fach im Feld
-    client.patch(url, json={"fachgruppe_id": 2, "tag": 1, "stunde": 1, "doppelstunde": True})
-    assert faecher(client) == {(1, 0, 1): "WIPO", (1, 0, 2): "WIPO"}
-    feld_setzen(client, "", stunde=2)
-    assert faecher(client) == {(1, 0, 1): "WIPO"}
-    assert feld_setzen(client, "Sport").status_code == 400
+
+    def bloecke(kuk, fach):
+        return client.get(f"/kuk/{kuk}").text.count(f'class="block fach-{fach}"')
+
+    # Nur diese Person, das Feld und die andere Person bleiben bei Lernfeld
+    assert (bloecke(1, "WIPO"), bloecke(2, "LF")) == (2, 2)
+    assert set(faecher(client).values()) == {"LF"}
+    zeilen = client.get("/export/uebersicht.csv").data.decode("utf-8-sig").splitlines()
+    assert [z.split(";")[7] for z in zeilen[1:3]] == ["WiPo", "Lernfeld"]
+    assert client.get("/export/auswahl.pdf?uebersicht=1&fg=1&fg=2&fg=3&fg=4").status_code == 200
+    # Das eigene Fach zieht mit um
+    client.patch(url, json={"fachgruppe_id": 1, "tag": 4, "stunde": 1, "doppelstunde": True})
+    assert bloecke(1, "WIPO") == 2
+    client.patch(url, json={"fachgruppe_id": 1, "tag": 0, "stunde": 1, "doppelstunde": True})
+    # Feld gesetzt: gilt für alle darin, aber nur in diesem Feld
+    feld_setzen(client, "EN")
+    assert (bloecke(1, "EN"), bloecke(1, "WIPO"), bloecke(2, "EN"), bloecke(2, "LF")) == (1, 1, 1, 1)
+    # Eigenes Fach zurücknehmen
+    client.patch(f"/api/eintraege/{eintrag_id(client, 2)}", json={"fach": ""})
+    assert bloecke(1, "LF") == 1
+    assert client.patch(url, json={"fach": "Sport"}).status_code == 400
 
 
 def test_version_enthaelt_faecher(client, uhr):
@@ -460,7 +493,8 @@ def test_veroeffentlichte_datenbanken_werden_umgestellt(tmp_path, stand):
     alt = tmp_path / "alt"
     alt.mkdir()
     alte_datenbank(alt / "stundenplan.db", stand)
-    erwartet = {} if stand == "ohne fach" else {(1, 0, 1): "LF"}  # bei Uneinigkeit die Mehrheit
+    erwartet = {(1, 0, 1): "LF"} if stand == "fach am feld" else {}
+    eigene = ["EN", "LF", "LF", ""] if stand == "fach am eintrag" else [""] * 4
     for _ in range(2):  # zweiter Start ändert nichts mehr
         app = create_app(instance_dir=alt, WTF_CSRF_ENABLED=False)
         c = app.test_client()
@@ -468,10 +502,11 @@ def test_veroeffentlichte_datenbanken_werden_umgestellt(tmp_path, stand):
         assert [(k["id"], k["kuerzel"], k["rest"]) for k in plan["kuk"]] == [
             (1, "A", 9), (2, "B", 9), (3, "C", 8.5)]
         assert faecher(c) == erwartet
+        assert [e["fach"] for e in plan["eintraege"]] == eigene
         assert plan["stand"]["version"] == "07.12-1"
         with app.app_context():
             v = versionen.aktuelle_version(2026)
-            assert (v.eintraege, v.felder) == versionen._schnappschuss(2026)
+            assert versionen.inhalt(v) == versionen._schnappschuss(2026)
     assert schema(app) == schema(create_app(instance_dir=tmp_path / "neu"))
     assert (alt / "stundenplan.db.vor-schuljahr.bak").exists()
     # IDs gelöschter KuK werden auch nach der Umstellung nicht wiederverwendet
@@ -503,18 +538,18 @@ def test_export_csv(client):
 
 def test_export_pdf(client):
     # Leer, mit Sonderzeichen und mit sehr vollen Feldern
-    assert client.get("/export/uebersicht.pdf").data.startswith(b"%PDF")
+    assert client.get("/export/auswahl.pdf?uebersicht=1&fg=1&fg=2&fg=3&fg=4").data.startswith(b"%PDF")
     for nr in range(1, 16):
         anlegen(client, kuerzel=f"<K{nr}>")
         eid = next(e["id"] for e in setzen(client, kuk=nr).json["eintraege"]
                    if e["kuk_id"] == nr)
         client.patch(f"/api/eintraege/{eid}", json={
             "text": "<b>& " + "x" * 50, "fach": "LF", "doppelstunde": True})
-    for url in ("/export/uebersicht.pdf", "/export/kuk/1.pdf"):
+    for url in ("/export/auswahl.pdf?uebersicht=1&fg=1&fg=2&fg=3&fg=4", "/export/auswahl.pdf?kuk=1"):
         antwort = client.get(url)
         assert antwort.status_code == 200 and antwort.data.startswith(b"%PDF")
-    assert client.get("/export/kuk/99.pdf").status_code == 404
-    assert client.get("/export/uebersicht.exe").status_code == 404
+    assert client.get("/export/kuk/99.csv").status_code == 404
+    assert client.get("/export/auswahl.exe?fg=1").status_code == 404
 
 
 @pytest.fixture
@@ -598,7 +633,7 @@ def plan_inhalt(client):
     plan = client.get("/api/plan").json
     kuerzel = {k["id"]: k["kuerzel"] for k in plan["kuk"]}
     return sorted((kuerzel[e["kuk_id"]], e["fachgruppe_id"] or 0, e["tag"], e["stunde"],
-                   e["woche"], e["text"]) for e in plan["eintraege"])
+                   e["woche"], e["text"], e["fach"]) for e in plan["eintraege"])
 
 
 def test_adressen_ohne_schuljahr(client):
@@ -691,3 +726,93 @@ def test_schuljahr_beginnt_im_august(monkeypatch):
         monkeypatch.setattr(models, "date", type("D", (), {"today": staticmethod(lambda t=tag: t)}))
         assert models.heutiges_schuljahr() == jahr
     assert models.jahr_name(2099) == "2099/00"
+
+
+def test_datenbank_mit_schuljahr_ohne_eigenes_fach(tmp_path):
+    """Letzter veröffentlichter Stand: Fach nur am Feld."""
+    optionen = {"instance_dir": tmp_path, "WTF_CSRF_ENABLED": False}
+    app = create_app(**optionen)
+    c = app.test_client()
+    anlegen(c)
+    setzen(c)
+    feld_setzen(c, "LF")
+    with app.app_context():
+        v = versionen.aktuelle_version(2026)
+        v.eintraege = [{k: w for k, w in e.items() if k != "fach"} for e in v.eintraege]
+        db.session.commit()
+        db.session.execute(db.text("ALTER TABLE eintrag DROP COLUMN fach"))
+        db.session.commit()
+        db.engine.dispose()
+    for _ in range(2):
+        app = create_app(**optionen)
+        c = app.test_client()
+        assert faecher(c) == {(1, 0, 1): "LF"} and len(termine(c)) == 2
+        with app.app_context():
+            assert versionen.inhalt(versionen.aktuelle_version(2026)) == versionen._schnappschuss(2026)
+            db.engine.dispose()
+    c.post("/versionen/1/wiederherstellen")
+    assert faecher(c) == {(1, 0, 1): "LF"} and len(termine(c)) == 2
+    with app.app_context():
+        db.engine.dispose()
+
+
+def seitenzahl(antwort):
+    assert antwort.status_code == 200, antwort.location
+    return antwort.data.count(b"/Type /Page\n")
+
+
+def test_pdf_auswahl(client, client27):
+    anlegen(client)
+    anlegen(client, kuerzel="BIR")
+    setzen(client)
+    assert seitenzahl(client.get("/export/auswahl.pdf?uebersicht=1&fg=2&kuk=1&kuk=2")) == 4
+    antwort = client.get("/export/auswahl.pdf?kuk=2")
+    assert seitenzahl(antwort) == 1
+    assert "Stundenplan_2026-27_BIR_" in antwort.headers["Content-Disposition"]
+    # Nichts oder nur Unbekanntes gewählt
+    for frage in ("", "?kuk=99&fg=x"):
+        antwort = client.get(f"/export/auswahl.pdf{frage}", follow_redirects=False)
+        assert antwort.status_code == 302 and antwort.location == "/2026/"
+    neues_jahr(client)
+    assert client27.get("/export/auswahl.pdf?kuk=1").status_code == 302
+
+
+def excel(client, frage):
+    antwort = client.get(f"/export/auswahl.xlsx?{frage}")
+    assert antwort.status_code == 200
+    return openpyxl.load_workbook(io.BytesIO(antwort.data))
+
+
+def test_excel_blaetter_und_inhalt(client):
+    anlegen(client)
+    anlegen(client, kuerzel="BIR")
+    setzen(client, kuk=1)
+    setzen(client, kuk=2)
+    feld_setzen(client, "LF", doppelstunde=True)
+    feld_setzen(client, "EN", stunde=5)  # noch ohne KuK
+    client.patch(f"/api/eintraege/{eintrag_id(client, 1)}", json={
+        "text": "=1+1", "woche": "A", "fach": "WIPO"})
+    client.post("/kuk/1/fix", data={"tag": 4, "stunde": 8, "text": "Metall"})
+    wb = excel(client, "uebersicht=1&fg=1&fg=2&kuk=1&kuk=2")
+    assert wb.sheetnames == ["Fachgruppe 1", "Fachgruppe 2", "AHO Ahorn", "BIR Ahorn"]
+
+    ws = wb["Fachgruppe 1"]
+    assert [z.value for z in ws[5]] == ["Std.", "Mo", "Di", "Mi", "Do", "Fr"]
+    # Stunde 1 und 2 haben je zwei Personen und damit zwei Zeilen
+    assert [ws.cell(z, 1).value for z in range(6, 16)] == [1, None, 2, None, 3, 4, 5, 6, 7, 8]
+    assert [ws.cell(z, 2).value for z in range(6, 10)] == ["AHO (A) =1+1", "BIR", "AHO", "BIR"]
+    farbe = [ws.cell(z, 2).fill.fgColor.rgb[2:] for z in (6, 7, 12)]
+    assert farbe == ["1C3F94", "237A3B", "B5E0FB"]  # eigenes Fach, Fach des Feldes, leeres Feld
+
+    ws = wb["AHO Ahorn"]
+    assert ws["B6"].value == "Fachgruppe 1, Woche A\nWiPo · =1+1"
+    assert ws["F13"].value == "fix\nMetall"
+
+
+def test_excel_blattnamen_und_formeln(client):
+    namen = ["=1+1", "A/B: [x]?*", "a/b: [X]?*", "Sehr langer Name einer Fachgruppe im Haus"]
+    client.post("/einstellungen/fachgruppen",
+                data={f"name_{nr}": name for nr, name in enumerate(namen, start=1)})
+    wb = excel(client, "fg=1&fg=2&fg=3&fg=4")
+    assert wb.sheetnames == ["=1+1", "A-B- -x---", "a-b- -X--- (2)", "Sehr langer Name einer Fachgrup"]
+    assert (wb["=1+1"]["A1"].value, wb["=1+1"]["A1"].data_type) == ("=1+1", "s")

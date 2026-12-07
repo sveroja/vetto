@@ -1,6 +1,8 @@
-"""Export der Pläne als CSV (Liste für Excel) und PDF (zum Aushängen)."""
+"""Export der Pläne als CSV (Liste) und PDF (zum Aushängen). Excel: export_excel.py"""
 import csv
 import io
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -13,7 +15,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import KeepInFrame, Paragraph, Spacer, Table
 
-from .models import FAECHER, STUNDEN, TAGE, WOCHEN
+from .models import FAECHER, STUNDEN, TAGE, WOCHEN, fach_von
 
 # Eigene Schrift: Die PDF-Standardschriften können z.B. kein ł, ş oder ı.
 SCHRIFT, FETT = "DejaVu", "DejaVu-Bold"
@@ -33,6 +35,39 @@ FARBEN = {
 }
 SEITE = landscape(A4)
 RAND = 10 * mm
+INNEN = SEITE[0] - 2 * RAND
+
+
+@dataclass
+class Auswahl:
+    """Was in PDF oder Excel soll, samt den Daten dafür."""
+
+    uebersicht: bool
+    fachgruppen: list
+    kuk: list
+    alle_fachgruppen: list
+    eintraege: list  # alle verplanten Einträge, sortiert
+    felder: dict
+    stand: str
+    kuk_zeile: Callable  # Unterzeile für eine Person
+
+    def eintraege_von_gruppe(self, fg):
+        return [e for e in self.eintraege if e.fachgruppe_id == fg.id]
+
+    def eintraege_von_kuk(self, kuk):
+        return sorted(kuk.eintraege, key=lambda e: (e.tag, e.stunde, e.woche))
+
+
+def text_uebersicht(e):
+    woche = f" ({e.woche})" if e.woche else ""
+    return f"{e.kuk.kuerzel}{woche} {e.text}".strip()
+
+
+def text_person(e, fach):
+    kopf = "fix" if e.ist_fix else e.fachgruppe.name
+    woche = f", {WOCHEN[e.woche]}" if e.woche else ""
+    details = " · ".join(t for t in (FAECHER[fach] if fach else "", e.text) if t)
+    return f"{kopf}{woche}" + (f"\n{details}" if details else "")
 
 
 # --- CSV ------------------------------------------------------------------
@@ -40,10 +75,6 @@ RAND = 10 * mm
 def _zelle(wert):
     """Excel würde Text, der mit = + - @ beginnt, als Formel ausführen."""
     return f"'{wert}" if wert[:1] in ("=", "+", "-", "@", "\t", "\r") else wert
-
-
-def _fach(e, felder):
-    return felder.get((e.fachgruppe_id, e.tag, e.stunde), "")
 
 
 def _csv(zeilen):
@@ -58,7 +89,7 @@ def _csv(zeilen):
 
 
 def _csv_zeile(e, felder):
-    fach = _fach(e, felder)
+    fach = fach_von(e, felder)
     return [
         "fix" if e.ist_fix else _zelle(e.fachgruppe.name),
         TAGE[e.tag], e.stunde, WOCHEN[e.woche],
@@ -167,42 +198,29 @@ def _seitenkopf(c, titel, unterzeile):
     return y - 20
 
 
-def _text_uebersicht(e):
-    woche = f" ({e.woche})" if e.woche else ""
-    return f"<b>{escape(e.kuk.kuerzel)}</b>{woche} {escape(e.text)}"
+def _markup(text, kopf):
+    """Text für reportlab, der Anfang (kopf) steht fett."""
+    return f"<b>{escape(kopf)}</b>" + escape(text[len(kopf):]).replace("\n", "<br/>")
 
 
-def _text_person(e, fach):
-    kopf = "fix" if e.ist_fix else escape(e.fachgruppe.name)
-    woche = f", {WOCHEN[e.woche]}" if e.woche else ""
-    details = " · ".join(t for t in (FAECHER[fach] if fach else "", escape(e.text)) if t)
-    return f"<b>{kopf}</b>{woche}" + (f"<br/>{details}" if details else "")
+def _gruppen_raster(fg, auswahl, breite, hoehe, groesse):
+    # Das Fach färbt das ganze Feld. Personen stehen weiß darauf, mit eigenem Fach farbig.
+    hintergrund = [(t, s, f) for (fg_id, t, s), f in auswahl.felder.items() if fg_id == fg.id]
+    return _raster(
+        auswahl.eintraege_von_gruppe(fg),
+        lambda e: _markup(text_uebersicht(e), e.kuk.kuerzel),
+        lambda e: FARBEN[e.fach] if e.fach else (white, HexColor("#1d2b38")),
+        breite, hoehe, groesse, hintergrund,
+    )
 
 
-def _canvas(titel):
-    puffer = io.BytesIO()
-    c = Canvas(puffer, pagesize=SEITE)
-    c.setTitle(titel)
-    return puffer, c
-
-
-def uebersicht_pdf(fachgruppen, eintraege, felder, stand):
-    """Seite 1: alle Fachgruppen. Danach jede Fachgruppe groß auf einer Seite."""
-    puffer, c = _canvas("Stundenplan Übersicht")
-    je_gruppe = [(fg, [e for e in eintraege if e.fachgruppe_id == fg.id]) for fg in fachgruppen]
-    innen = SEITE[0] - 2 * RAND
-
-    def raster(fg, gruppe, breite, hoehe, groesse):
-        # Das Fach färbt das ganze Feld, die Personen stehen weiß darauf.
-        hintergrund = [(t, s, fach) for (fg_id, t, s), fach in felder.items() if fg_id == fg.id]
-        return _raster(gruppe, _text_uebersicht, lambda e: (white, HexColor("#1d2b38")),
-                       breite, hoehe, groesse, hintergrund)
-
-    oben = _seitenkopf(c, "Stundenplan Übersicht", stand)
+def _seite_uebersicht(c, auswahl):
+    """Alle Fachgruppen auf einer Seite."""
+    oben = _seitenkopf(c, "Stundenplan Übersicht", auswahl.stand)
     abstand = 5 * mm
-    breite = (innen - abstand) / 2
+    breite = (INNEN - abstand) / 2
     hoehe = (oben - RAND - abstand) / 2
-    for nr, (fg, gruppe) in enumerate(je_gruppe):
+    for nr, fg in enumerate(auswahl.alle_fachgruppen):
         titel = Table(
             [[Paragraph(f"<b>{escape(fg.name)}</b>", _stil(8, textColor=white))]],
             colWidths=[breite], rowHeights=[14],
@@ -210,31 +228,43 @@ def uebersicht_pdf(fachgruppen, eintraege, felder, stand):
                    ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 1)],
         )
         _einpassen(
-            c, [titel, raster(fg, gruppe, breite, hoehe - 16, 6.5)],
+            c, [titel, _gruppen_raster(fg, auswahl, breite, hoehe - 16, 6.5)],
             RAND + (nr % 2) * (breite + abstand), oben - (nr // 2) * (hoehe + abstand),
             breite, hoehe,
         )
-    c.showPage()
 
-    for fg, gruppe in je_gruppe:
-        oben = _seitenkopf(c, fg.name, stand)
-        hoehe = oben - RAND
-        _einpassen(c, [raster(fg, gruppe, innen, hoehe - 2, 9)],
-                   RAND, oben, innen, hoehe)
+
+def _seite_gruppe(c, fg, auswahl):
+    oben = _seitenkopf(c, fg.name, auswahl.stand)
+    hoehe = oben - RAND
+    _einpassen(c, [_gruppen_raster(fg, auswahl, INNEN, hoehe - 2, 9)], RAND, oben, INNEN, hoehe)
+
+
+def _seite_kuk(c, kuk, auswahl):
+    oben = _seitenkopf(c, f"{kuk.name} ({kuk.kuerzel})", auswahl.kuk_zeile(kuk))
+    hoehe, felder = oben - RAND, auswahl.felder
+
+    def text(e):
+        return _markup(text_person(e, fach_von(e, felder)),
+                       "fix" if e.ist_fix else e.fachgruppe.name)
+
+    plan = _raster(auswahl.eintraege_von_kuk(kuk), text,
+                   lambda e: FARBEN[fach_von(e, felder)], INNEN, hoehe - 2, 9)
+    _einpassen(c, [plan], RAND, oben, INNEN, hoehe)
+
+
+def pdf(auswahl):
+    """Eine Seite pro gewähltem Blatt, mit Lesezeichen."""
+    seiten = [("Übersicht", lambda c: _seite_uebersicht(c, auswahl))] if auswahl.uebersicht else []
+    seiten += [(fg.name, lambda c, fg=fg: _seite_gruppe(c, fg, auswahl)) for fg in auswahl.fachgruppen]
+    seiten += [(k.name, lambda c, k=k: _seite_kuk(c, k, auswahl)) for k in auswahl.kuk]
+    puffer = io.BytesIO()
+    c = Canvas(puffer, pagesize=SEITE)
+    c.setTitle(f"Stundenplan {seiten[0][0]}" if len(seiten) == 1 else "Stundenpläne")
+    for nr, (titel, zeichnen) in enumerate(seiten):
+        c.bookmarkPage(str(nr))
+        c.addOutlineEntry(titel, str(nr))
+        zeichnen(c)
         c.showPage()
-    c.save()
-    return puffer.getvalue()
-
-
-def kuk_pdf(kuk, eintraege, felder, unterzeile):
-    puffer, c = _canvas(f"Stundenplan {kuk.name}")
-    oben = _seitenkopf(c, f"{kuk.name} ({kuk.kuerzel})", unterzeile)
-    innen, hoehe = SEITE[0] - 2 * RAND, oben - RAND
-    plan = _raster(
-        eintraege, lambda e: _text_person(e, _fach(e, felder)),
-        lambda e: FARBEN[_fach(e, felder)], innen, hoehe - 2, 9,
-    )
-    _einpassen(c, [plan], RAND, oben, innen, hoehe)
-    c.showPage()
     c.save()
     return puffer.getvalue()

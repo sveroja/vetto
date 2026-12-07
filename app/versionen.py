@@ -9,7 +9,7 @@ from .extensions import db
 from .models import Eintrag, Feld, Kuk, Version
 
 PAUSE = timedelta(minutes=30)
-EINTRAG_SPALTEN = ("kuk_id", "fachgruppe_id", "tag", "stunde", "woche", "text")
+EINTRAG_SPALTEN = ("kuk_id", "fachgruppe_id", "tag", "stunde", "woche", "text", "fach")
 FELD_SPALTEN = ("fachgruppe_id", "tag", "stunde", "fach")
 
 
@@ -42,11 +42,16 @@ def _schnappschuss(jahr):
     )
 
 
+def inhalt(version):
+    """(Einträge, Felder). In manchen älteren Versionen fehlt das Fach am Eintrag."""
+    return [{"fach": "", **e} for e in version.eintraege], version.felder
+
+
 def festhalten(jahr, notiz="", neu=False, offen=True):
     """Hält den aktuellen Stand des Schuljahres fest. Der Aufrufer macht den Commit."""
     db.session.flush()
     stand, zeit, letzte = _schnappschuss(jahr), jetzt(), aktuelle_version(jahr)
-    if stand == ((letzte.eintraege, letzte.felder) if letzte else ([], [])):
+    if stand == (inhalt(letzte) if letzte else ([], [])):
         return  # nichts am Plan geändert
     if (letzte and letzte.offen and not neu
             and letzte.beginn.date() == zeit.date() and zeit - letzte.zuletzt < PAUSE):
@@ -66,7 +71,7 @@ def wiederherstellbar(version):
     vorhanden = set(db.session.scalars(
         db.select(Kuk.id).where(Kuk.schuljahr == version.schuljahr)
     ))
-    return [e for e in version.eintraege if e["kuk_id"] in vorhanden]
+    return [e for e in inhalt(version)[0] if e["kuk_id"] in vorhanden]
 
 
 def wiederherstellen(version):
