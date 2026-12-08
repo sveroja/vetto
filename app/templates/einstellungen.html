@@ -43,23 +43,30 @@
 
   <div class="col-lg-8">
     <h2 class="h5">Kolleginnen und Kollegen {{ jahr|jahr_name }}</h2>
-    <p class="small text-muted">Änderungen und Löschen wirken nur in diesem Schuljahr.</p>
+    <p class="small text-muted">Änderungen und Löschen wirken nur in diesem Schuljahr. <strong>Vakant</strong> färbt alle Stunden der Person rot, z.B. bei Krankheit. Schalter aus: alles ist wieder wie vorher.</p>
     {% if kuk_liste %}
     <div class="table-responsive">
     <table class="table table-striped align-middle">
       <thead><tr>
         <th>Name</th><th>Kürzel</th><th class="text-end">Wochenstd.</th><th class="text-end">fix</th>
-        <th class="text-end">verplant</th><th class="text-end">frei</th><th class="text-end">Aktionen</th>
+        <th class="text-end">verplant</th><th class="text-end">frei</th><th class="text-center">vakant</th><th class="text-end">Aktionen</th>
       </tr></thead>
       <tbody>
       {% for k in kuk_liste %}
-        <tr>
+        <tr class="kuk-zeile" id="kuk-{{ k.id }}">
           <td><a href="{{ url_for('main.kuk_plan', kuk_id=k.id) }}">{{ k.nachname }}, {{ k.vorname }}</a></td>
           <td>{{ k.kuerzel }}</td>
           <td class="text-end">{{ k.wochenstunden|stunden }}</td>
           <td class="text-end">{{ k.fix|stunden }}</td>
           <td class="text-end">{{ k.verplant|stunden }}</td>
           <td class="text-end {{ 'text-danger fw-bold' if k.rest < 0 }}">{{ k.rest|stunden }}</td>
+          <td>
+            <form method="post" class="form-check form-switch d-flex justify-content-center m-0 ps-0" action="{{ url_for('main.kuk_vakant', kuk_id=k.id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <input class="form-check-input vakant-schalter m-0" type="checkbox" role="switch" name="vakant" autocomplete="off"
+                     aria-label="{{ k.name }} vakant" {{ 'checked' if k.vakant }} onchange="this.form.submit()">
+            </form>
+          </td>
           <td class="text-end text-nowrap">
             <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.kuk_bearbeiten', kuk_id=k.id) }}">bearbeiten</a>
             <form method="post" class="d-inline" action="{{ url_for('main.kuk_loeschen', kuk_id=k.id) }}"

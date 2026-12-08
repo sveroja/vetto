@@ -31,7 +31,9 @@ def aktualisieren():
     eintrag_mit_woche()
     version_mit_feldern()
     eintrag_mit_fach()
+    eintrag_mit_position()
     schuljahr_einfuehren()
+    kuk_mit_vakant()
 
 
 def _spalten(tabelle):
@@ -88,6 +90,18 @@ def eintrag_mit_fach():
     spalten = _spalten("eintrag")
     if spalten is not None and "fach" not in spalten:
         _ausfuehren("ALTER TABLE eintrag ADD COLUMN fach VARCHAR(4) NOT NULL DEFAULT ''")
+
+
+def eintrag_mit_position():
+    spalten = _spalten("eintrag")
+    if spalten is not None and "position" not in spalten:
+        _ausfuehren("ALTER TABLE eintrag ADD COLUMN position INTEGER NOT NULL DEFAULT 0")
+
+
+def kuk_mit_vakant():
+    spalten = _spalten("kuk")
+    if spalten is not None and "vakant" not in spalten:
+        _ausfuehren("ALTER TABLE kuk ADD COLUMN vakant BOOLEAN NOT NULL DEFAULT 0")
 
 
 def schuljahr_einfuehren():

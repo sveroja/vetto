@@ -20,6 +20,7 @@
 .fach-KOM  { --rand: #5f3c19; --flaeche: #8a5a2b; --schrift: #fff; }
 .fach-EN   { --rand: #4a9fd8; --flaeche: #b5e0fb; --schrift: #1d2b38; }
 .fach-WIPO { --rand: #0f2557; --flaeche: #1c3f94; --schrift: #fff; }
+.fach-VAK  { --rand: #8f1219; --flaeche: #d6202a; --schrift: #fff; }
 .legende { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
 .legende-fach { background: var(--flaeche); color: var(--schrift); padding: .05rem .5rem; border-radius: .375rem; }
 .fg-kopf { background: var(--bbz-blau); color: #fff; padding: .4rem .75rem; }
@@ -33,15 +34,16 @@
 .plan tbody tr:last-child td { border-bottom: 0; }
 
 /* --- Übersicht --- */
-.planung { display: grid; grid-template-columns: 13.5rem minmax(0, 1fr); gap: 1rem; align-items: start; }
+.planung { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr); gap: .5rem; align-items: start; }
 .pool { position: sticky; top: .75rem; max-height: calc(100vh - 1.5rem); overflow-y: auto; }
-.plaene { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; align-items: start; }
+.plaene { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; align-items: start; }
 @media (max-width: 1100px) { .plaene { grid-template-columns: minmax(0, 1fr); } }
 .zelle { height: 2.3rem; padding: 2px; vertical-align: top; background: var(--flaeche, transparent); cursor: pointer; }
 .zelle:hover { box-shadow: inset 0 0 0 2px rgba(24, 130, 145, .35); }
 .nur-lesen .zelle { cursor: default; box-shadow: none; }
 .zelle.belegt { background: repeating-linear-gradient(45deg, #f6d5d5 0 5px, #fdf1f1 5px 10px); }
 .zelle.ziel { outline: 3px solid #f08c00; outline-offset: -3px; }
+.zelle .chip.ziel { outline: 3px solid #f08c00; outline-offset: 0; }
 .pool.ziel { outline: 2px dashed #dc3545; }
 
 .chip {
@@ -49,16 +51,20 @@
   border: 1px solid var(--linie); border-radius: .375rem; background: #fff;
   padding: .2rem .45rem; margin-bottom: .25rem; cursor: grab; font-size: .85rem;
 }
+.pool .chip { padding: .2rem .3rem; }
+.pool .chip.fach-VAK { background: var(--flaeche); border-color: var(--rand); color: var(--schrift); }
+.pool .chip.fach-VAK .rest { box-shadow: 0 0 0 1px #fff; }
 .chip-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .zelle .chip {
-  display: inline-flex; width: auto; max-width: calc(100% - 2px); margin: 1px; padding: .05rem .3rem; font-size: .8rem;
+  display: inline-flex; width: auto; max-width: calc(100% - 1px); margin: 1px .5px; padding: .05rem .1rem; font-size: .75rem;
   background: #fff; border-color: #8595a5; color: #1d2b38; vertical-align: top;
 }
 .zelle .chip.eigenes-fach {
   background: var(--flaeche); border-color: var(--rand); color: var(--schrift); box-shadow: 0 0 0 1px #fff;
 }
+/* So schmal, dass bei 1920 px Fensterbreite drei KuK mit Kürzeln aus drei Buchstaben nebeneinander passen (je rund 50 px) */
 /* Text rutscht in schmalen Spalten unter das Kürzel statt abgeschnitten zu werden */
-.zelle .chip { flex-wrap: wrap; gap: 0 .3rem; }
+.zelle .chip { flex-wrap: wrap; gap: 0 .1rem; }
 .zelle .chip-name { order: 1; flex: 0 1 auto; max-width: 100%; }
 .chip:hover { box-shadow: 0 0 0 2px rgba(24, 130, 145, .3); }
 .woche { font-weight: 700; font-size: .7rem; line-height: 1; padding: .12rem .25rem; border-radius: .2rem; background: #1d2b38; color: #fff; }
@@ -70,10 +76,15 @@
 }
 .rest.voll { background: #6c757d; }
 .rest.drueber { background: #c92a2a; }
-.zelle .anzahl { font-size: .7rem; font-variant-numeric: tabular-nums; }
+.zelle .anzahl { font-size: .65rem; font-variant-numeric: tabular-nums; }
+.zelle .woche { font-size: .6rem; padding: .1rem .12rem; }
 
 .export-liste { columns: 14rem; }
 .export-liste .form-check { break-inside: avoid; }
+
+/* --- Einstellungen: nach dem Umschalten bleibt die Zeile im Blick --- */
+.kuk-zeile { scroll-margin-top: 40vh; }
+.vakant-schalter:checked { background-color: #d6202a; border-color: #d6202a; }
 
 /* --- Plan einer Person --- */
 .plan-person td { height: 3.4rem; padding: 2px; vertical-align: top; }

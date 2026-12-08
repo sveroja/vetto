@@ -9,7 +9,8 @@ Eine Doppelstunde (1/2, 3/4, 5/6, 7/8) sind zwei Einträge derselben Person in
 derselben Fachgruppe und Woche. So lässt sich jede Hälfte einzeln ändern.
 
 Das Fach eines Feldes im Plan der Fachgruppe gilt für alle darin, die kein
-eigenes Fach haben (siehe fach_von).
+eigenes Fach haben (siehe fach_von). "Vakant" (Krankheit, Vertretung) wird wie ein
+Fach gesetzt oder gilt über Kuk.vakant für alle Stunden einer Person.
 
 Schuljahre werden durch das Jahr bezeichnet, in dem sie beginnen: 2026 = 2026/27.
 KuK gibt es pro Schuljahr, Einträge gehören über die KuK zum Schuljahr.
@@ -26,7 +27,7 @@ WOCHEN = {"": "jede Woche", "A": "Woche A", "B": "Woche B"}
 # Schlüssel stehen in der Datenbank und als Klasse fach-... in app.css
 FAECHER = {
     "": "ohne Angabe", "LF": "Lernfeld", "KOM": "Kommunikation",
-    "EN": "Englisch", "WIPO": "WiPo",
+    "EN": "Englisch", "WIPO": "WiPo", "VAK": "Vakant",
 }
 ANZAHL_FACHGRUPPEN = 4
 
@@ -69,6 +70,8 @@ class Kuk(db.Model):
     nachname = db.Column(db.String(60), nullable=False)
     kuerzel = db.Column(db.String(6), nullable=False)
     wochenstunden = db.Column(db.Float, nullable=False)
+    # Alle Stunden sind vakant. Die Fächer der Einträge bleiben dabei erhalten.
+    vakant = db.Column(db.Boolean, nullable=False, default=False, server_default="0")
 
     eintraege = db.relationship(
         "Eintrag", back_populates="kuk", cascade="all, delete-orphan"
@@ -130,6 +133,8 @@ class Eintrag(db.Model):
     text = db.Column(db.String(60), nullable=False, default="")
     # Eigenes Fach der Person, leer = Fach des Feldes
     fach = db.Column(db.String(4), nullable=False, default="", server_default="")
+    # Reihenfolge im Feld der Fachgruppe, bei Gleichstand nach Woche und Name
+    position = db.Column(db.Integer, nullable=False, default=0, server_default="0")
 
     kuk = db.relationship("Kuk", back_populates="eintraege")
     fachgruppe = db.relationship("Fachgruppe")
@@ -137,6 +142,11 @@ class Eintrag(db.Model):
     @property
     def ist_fix(self):
         return self.fachgruppe_id is None
+
+    @property
+    def eigenes_fach(self):
+        """Abweichung vom Fach des Feldes, "" = keine."""
+        return "VAK" if self.kuk.vakant else self.fach
 
     @property
     def wert(self):
@@ -197,7 +207,21 @@ def alle_felder(jahr):
 
 def fach_von(eintrag, felder):
     """Eigenes Fach der Person, sonst das des Feldes. felder wie aus alle_felder()."""
-    return eintrag.fach or felder.get((eintrag.fachgruppe_id, eintrag.tag, eintrag.stunde), "")
+    return eintrag.eigenes_fach or _fach_des_feldes(eintrag, felder)
+
+
+def _fach_des_feldes(eintrag, felder):
+    return felder.get((eintrag.fachgruppe_id, eintrag.tag, eintrag.stunde), "")
+
+
+def fach_text(eintrag, felder):
+    """Name des Fachs. Bei vakanten Stunden steht dabei, was zu vertreten ist."""
+    fach = fach_von(eintrag, felder)
+    if fach == "VAK":
+        for f in (eintrag.fach, _fach_des_feldes(eintrag, felder)):
+            if f not in ("", "VAK"):
+                return f"{FAECHER[fach]} ({FAECHER[f]})"
+    return FAECHER[fach] if fach else ""
 
 
 def alle_fachgruppen():

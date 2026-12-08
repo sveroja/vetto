@@ -3,7 +3,7 @@
 {% block title %}{{ kuk.name }}{% endblock %}
 {% block content %}
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
-  <h1 class="h3 mb-0">{{ kuk.name }} <span class="text-muted">({{ kuk.kuerzel }})</span></h1>
+  <h1 class="h3 mb-0">{{ kuk.name }} <span class="text-muted">({{ kuk.kuerzel }})</span>{% if kuk.vakant %} <span class="legende-fach fach-VAK small">vakant</span>{% endif %}</h1>
   <div class="d-print-none">
     <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.kuk_bearbeiten', kuk_id=kuk.id) }}">bearbeiten</a>
     <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.export_kuk_csv', kuk_id=kuk.id) }}">CSV</a>
@@ -33,15 +33,15 @@
           {% for e in kuk.am(tag, s) %}
           {% if e.ist_fix %}
           {# Ganze Doppelstunde nur bei gleichem Text vorauswählen, damit nichts überschrieben wird. #}
-          <button type="button" class="block block-fix" data-bs-toggle="modal" data-bs-target="#fix-modal"
+          <button type="button" class="block {{ 'fach-VAK' if kuk.vakant else 'block-fix' }}" data-bs-toggle="modal" data-bs-target="#fix-modal"
                   data-eintrag="{{ e.id }}" data-tag="{{ tag }}" data-stunde="{{ s }}" data-termin="{{ t }}, {{ s }}. Stunde"
                   data-text="{{ e.text }}" data-woche="{{ e.woche }}"
                   data-doppel-moeglich="{{ '1' if e.partner }}" data-doppel-an="{{ '1' if e.partner and e.partner.text == e.text }}">
-            <strong>fix</strong>{% if e.woche %} <em>{{ wochen[e.woche] }}</em>{% endif %}{% if e.text %}<br>{{ e.text }}{% endif %}
+            <strong>fix</strong>{% if e.woche %} <em>{{ wochen[e.woche] }}</em>{% endif %}{% if kuk.vakant or e.text %}<br>{{ [fach_text(e, felder), e.text]|select|join(" · ") }}{% endif %}
           </button>
           {% else %}
           {% set fach = fach_von(e, felder) %}
-          <div class="block fach-{{ fach or 'ohne' }}"><strong>{{ e.fachgruppe.name }}</strong>{% if e.woche %} <em>{{ wochen[e.woche] }}</em>{% endif %}{% if fach or e.text %}<br>{{ [faecher[fach] if fach, e.text]|select|join(" · ") }}{% endif %}</div>
+          <div class="block fach-{{ fach or 'ohne' }}"><strong>{{ e.fachgruppe.name }}</strong>{% if e.woche %} <em>{{ wochen[e.woche] }}</em>{% endif %}{% if fach or e.text %}<br>{{ [fach_text(e, felder), e.text]|select|join(" · ") }}{% endif %}</div>
           {% endif %}
           {% endfor %}
           {% set frei = kuk.freie_woche(tag, s) %}

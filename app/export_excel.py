@@ -117,7 +117,7 @@ def excel(auswahl):
     for k in auswahl.kuk:
         _blatt(wb, f"{k.kuerzel} {k.nachname}", f"{k.name} ({k.kuerzel})", auswahl.kuk_zeile(k),
                auswahl.eintraege_von_kuk(k),
-               lambda e: text_person(e, fach_von(e, auswahl.felder)), auswahl.felder)
+               lambda e: text_person(e, auswahl.felder), auswahl.felder)
     puffer = io.BytesIO()
     wb.save(puffer)
     return puffer.getvalue()

@@ -15,7 +15,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import KeepInFrame, Paragraph, Spacer, Table
 
-from .models import FAECHER, STUNDEN, TAGE, WOCHEN, fach_von
+from .models import FAECHER, STUNDEN, TAGE, WOCHEN, fach_text, fach_von
 
 # Eigene Schrift: Die PDF-Standardschriften können z.B. kein ł, ş oder ı.
 SCHRIFT, FETT = "DejaVu", "DejaVu-Bold"
@@ -32,6 +32,7 @@ FARBEN = {
     "KOM": (HexColor("#8a5a2b"), white),
     "EN": (HexColor("#b5e0fb"), HexColor("#1d2b38")),
     "WIPO": (HexColor("#1c3f94"), white),
+    "VAK": (HexColor("#d6202a"), white),
 }
 SEITE = landscape(A4)
 RAND = 10 * mm
@@ -63,10 +64,10 @@ def text_uebersicht(e):
     return f"{e.kuk.kuerzel}{woche} {e.text}".strip()
 
 
-def text_person(e, fach):
+def text_person(e, felder):
     kopf = "fix" if e.ist_fix else e.fachgruppe.name
     woche = f", {WOCHEN[e.woche]}" if e.woche else ""
-    details = " · ".join(t for t in (FAECHER[fach] if fach else "", e.text) if t)
+    details = " · ".join(t for t in (fach_text(e, felder), e.text) if t)
     return f"{kopf}{woche}" + (f"\n{details}" if details else "")
 
 
@@ -89,12 +90,11 @@ def _csv(zeilen):
 
 
 def _csv_zeile(e, felder):
-    fach = fach_von(e, felder)
     return [
         "fix" if e.ist_fix else _zelle(e.fachgruppe.name),
         TAGE[e.tag], e.stunde, WOCHEN[e.woche],
         _zelle(e.kuk.kuerzel), _zelle(e.kuk.nachname), _zelle(e.kuk.vorname),
-        FAECHER[fach] if fach else "", _zelle(e.text),
+        fach_text(e, felder), _zelle(e.text),
     ]
 
 
@@ -209,7 +209,7 @@ def _gruppen_raster(fg, auswahl, breite, hoehe, groesse):
     return _raster(
         auswahl.eintraege_von_gruppe(fg),
         lambda e: _markup(text_uebersicht(e), e.kuk.kuerzel),
-        lambda e: FARBEN[e.fach] if e.fach else (white, HexColor("#1d2b38")),
+        lambda e: FARBEN[e.eigenes_fach] if e.eigenes_fach else (white, HexColor("#1d2b38")),
         breite, hoehe, groesse, hintergrund,
     )
 
@@ -245,7 +245,7 @@ def _seite_kuk(c, kuk, auswahl):
     hoehe, felder = oben - RAND, auswahl.felder
 
     def text(e):
-        return _markup(text_person(e, fach_von(e, felder)),
+        return _markup(text_person(e, felder),
                        "fix" if e.ist_fix else e.fachgruppe.name)
 
     plan = _raster(auswahl.eintraege_von_kuk(kuk), text,

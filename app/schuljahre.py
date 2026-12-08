@@ -37,11 +37,12 @@ def anlegen(jahr, vorlage, mit_plan):
         neu = Kuk(
             schuljahr=jahr, vorname=k.vorname, nachname=k.nachname,
             kuerzel=k.kuerzel, wochenstunden=k.wochenstunden,
+            vakant=mit_plan and k.vakant,
         )
         if mit_plan:
             neu.eintraege = [
                 Eintrag(fachgruppe_id=e.fachgruppe_id, tag=e.tag, stunde=e.stunde,
-                        woche=e.woche, text=e.text, fach=e.fach)
+                        woche=e.woche, text=e.text, fach=e.fach, position=e.position)
                 for e in k.eintraege
             ]
         db.session.add(neu)

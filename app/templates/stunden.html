@@ -18,7 +18,7 @@
   <tbody>
   {% for z in zeilen %}
     <tr>
-      <th scope="row" class="fw-normal"><a href="{{ url_for('main.kuk_plan', kuk_id=z.kuk.id) }}">{{ z.kuk.nachname }}, {{ z.kuk.vorname }}</a> <span class="text-muted small">({{ z.kuk.kuerzel }})</span></th>
+      <th scope="row" class="fw-normal"><a href="{{ url_for('main.kuk_plan', kuk_id=z.kuk.id) }}">{{ z.kuk.nachname }}, {{ z.kuk.vorname }}</a> <span class="text-muted small">({{ z.kuk.kuerzel }})</span>{% if z.kuk.vakant %} <span class="legende-fach fach-VAK small">vakant</span>{% endif %}</th>
       {% for wert in z.gruppen %}<td class="text-end">{{ zahl(wert) }}</td>{% endfor %}
       <td class="text-end">{{ zahl(z.kuk.fix) }}</td>
       <td class="text-end fw-bold">{{ zahl(z.kuk.fix + z.kuk.verplant) }}</td>

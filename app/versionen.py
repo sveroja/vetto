@@ -9,7 +9,7 @@ from .extensions import db
 from .models import Eintrag, Feld, Kuk, Version
 
 PAUSE = timedelta(minutes=30)
-EINTRAG_SPALTEN = ("kuk_id", "fachgruppe_id", "tag", "stunde", "woche", "text", "fach")
+EINTRAG_SPALTEN = ("kuk_id", "fachgruppe_id", "tag", "stunde", "woche", "text", "fach", "position")
 FELD_SPALTEN = ("fachgruppe_id", "tag", "stunde", "fach")
 
 
@@ -43,8 +43,8 @@ def _schnappschuss(jahr):
 
 
 def inhalt(version):
-    """(Einträge, Felder). In manchen älteren Versionen fehlt das Fach am Eintrag."""
-    return [{"fach": "", **e} for e in version.eintraege], version.felder
+    """(Einträge, Felder). In älteren Versionen fehlen Fach oder Position am Eintrag."""
+    return [{"fach": "", "position": 0, **e} for e in version.eintraege], version.felder
 
 
 def festhalten(jahr, notiz="", neu=False, offen=True):

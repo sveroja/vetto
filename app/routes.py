@@ -11,8 +11,8 @@ from . import export, export_excel, schuljahre, versionen
 from .extensions import db
 from .models import (
     FAECHER, STUNDEN, TAGE, WOCHEN, Eintrag, Fachgruppe, Feld, Kuk, Schuljahr,
-    Version, alle_fachgruppen, alle_felder, alle_kuk, fach_von, jahr_name,
-    partner_stunde,
+    Version, alle_fachgruppen, alle_felder, alle_kuk, fach_text, fach_von,
+    jahr_name, partner_stunde,
 )
 
 # Das Schuljahr steht in jeder Adresse (/2026/...). So kann man zwei Jahre in zwei
@@ -104,12 +104,26 @@ def _fach(daten):
     return fach
 
 
+def _im_feld(fachgruppe, tag, stunde):
+    """Einträge eines Feldes in der angezeigten Reihenfolge (wie in uebersicht.js)."""
+    return sorted(
+        (e for k in alle_kuk(g.jahr) for e in k.am(tag, stunde)
+         if e.fachgruppe_id == fachgruppe.id),
+        key=lambda e: (e.position, e.woche),
+    )
+
+
+def _letzte_position(fachgruppe, tag, stunde):
+    """Wer neu in ein Feld kommt, steht am Ende. Fixe Stunden haben keine Reihenfolge."""
+    if fachgruppe is None:
+        return 0
+    return max((e.position for e in _im_feld(fachgruppe, tag, stunde)), default=-1) + 1
+
+
 def _feld_setzen(fachgruppe, tag, stunde, fach):
     """Das Fach gilt für alle im Feld, eigene Fächer einzelner KuK entfallen."""
-    for kuk in alle_kuk(g.jahr):
-        for e in kuk.am(tag, stunde):
-            if e.fachgruppe_id == fachgruppe.id:
-                e.fach = ""
+    for e in _im_feld(fachgruppe, tag, stunde):
+        e.fach = ""
     feld = db.session.get(Feld, (g.jahr, fachgruppe.id, tag, stunde))
     if feld and fach:
         feld.fach = fach
@@ -143,6 +157,7 @@ def _eintragen(kuk, fachgruppe, tag, stunde, woche, text="", doppelstunde=True):
     for s in stunden:
         kuk.eintraege.append(Eintrag(
             fachgruppe=fachgruppe, tag=tag, stunde=s, woche=woche, text=text,
+            position=_letzte_position(fachgruppe, tag, s),
         ))
 
 
@@ -183,7 +198,7 @@ def _plan(version=None):
         eintraege = [
             {"id": e.id, "kuk_id": k.id, "fachgruppe_id": e.fachgruppe_id,
              "tag": e.tag, "stunde": e.stunde, "woche": e.woche, "text": e.text,
-             "fach": e.fach}
+             "fach": e.fach, "position": e.position}
             for k in kuk for e in k.eintraege
         ]
     felder = version.felder if version else [
@@ -197,6 +212,7 @@ def _plan(version=None):
         "kuk": [
             {"id": k.id, "name": k.name, "kuerzel": k.kuerzel,
              "rest": k.wochenstunden - belegt[k.id], "wochenstunden": k.wochenstunden,
+             "vakant": k.vakant,
              "url": url_for("main.kuk_plan", kuk_id=k.id)}
             for k in kuk
         ],
@@ -233,7 +249,9 @@ def uebersicht():
 
 def _download(inhalt, name, endung):
     jahr = jahr_name(g.jahr).replace("/", "-")
-    datei = secure_filename(f"Stundenplan_{jahr}_{name}_{versionen.jetzt():%Y-%m-%d}") + f".{endung}"
+    version = _stand()["version"]
+    stand = f"Version_{version}" if version else "ohne_Version"  # noch nichts geplant
+    datei = secure_filename(f"Stundenplan_{jahr}_{name}_{stand}") + f".{endung}"
     typ = {
         "csv": "text/csv; charset=utf-8", "pdf": "application/pdf",
         "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -253,13 +271,13 @@ def _kuk_zeile(kuk):
     werte = (("Wochenstunden", kuk.wochenstunden), ("fix", kuk.fix),
              ("verplant", kuk.verplant), ("frei", kuk.rest))
     summen = " · ".join(f"{n}: {w:g}".replace(".", ",") for n, w in werte)
-    return f"{summen} · {_standzeile()}"
+    return f"{'Vakant · ' if kuk.vakant else ''}{summen} · {_standzeile()}"
 
 
 def _verplante_eintraege():
     return sorted(
         (e for k in alle_kuk(g.jahr) for e in k.eintraege if not e.ist_fix),
-        key=lambda e: (e.fachgruppe_id, e.tag, e.stunde, e.kuk.kuerzel.casefold(), e.woche),
+        key=lambda e: (e.fachgruppe_id, e.tag, e.stunde, e.position, e.woche),
     )
 
 
@@ -428,12 +446,34 @@ def api_aendern(eintrag_id):
             ziele = [stunde]
     for stunde in ziele:
         _termin_pruefen(e.kuk, tag, stunde, woche, ausser=betroffen)
-    for b, stunde in zip(betroffen, ziele):
+    positionen = [
+        b.position if (b.fachgruppe, b.tag, b.stunde) == (fg, tag, stunde)
+        else _letzte_position(fg, tag, stunde)
+        for b, stunde in zip(betroffen, ziele)
+    ]
+    for b, stunde, position in zip(betroffen, ziele, positionen):
         b.fachgruppe, b.tag, b.stunde, b.woche = fg, tag, stunde, woche
+        b.position = position
         if text is not None:
             b.text = text
         if fach is not None:
             b.fach = fach
+    _speichern()
+    return jsonify(_plan())
+
+
+@bp.post("/api/eintraege/<int:eintrag_id>/tauschen")
+def api_tauschen(eintrag_id):
+    """Zwei Einträge desselben Feldes tauschen die Plätze, nur in dieser einen Stunde."""
+    a = _geplanter_eintrag(eintrag_id)
+    b = _geplanter_eintrag(_ganzzahl(_json().get("mit")))
+    reihe = _im_feld(a.fachgruppe, a.tag, a.stunde)
+    if b not in reihe:
+        raise Eingabefehler("Die beiden stehen nicht mehr im selben Feld.", 409)
+    i, j = reihe.index(a), reihe.index(b)
+    reihe[i], reihe[j] = b, a
+    for nr, e in enumerate(reihe):
+        e.position = nr
     _speichern()
     return jsonify(_plan())
 
@@ -467,7 +507,7 @@ def kuk_plan(kuk_id):
     return render_template(
         "kuk_plan.html", kuk=kuk, tage=TAGE, stunden=STUNDEN, max_text=MAX_TEXT,
         partner_stunde=partner_stunde, stand=_stand(), felder=alle_felder(g.jahr),
-        fach_von=fach_von,
+        fach_von=fach_von, fach_text=fach_text,
     )
 
 
@@ -568,6 +608,15 @@ def kuk_bearbeiten(kuk_id):
         flash(f"{kuk.name} wurde gespeichert.", "success")
         return redirect(url_for("main.einstellungen"))
     return render_template("kuk_bearbeiten.html", kuk=kuk)
+
+
+@bp.post("/einstellungen/kuk/<int:kuk_id>/vakant")
+def kuk_vakant(kuk_id):
+    """Alle Stunden einer Person als vakant markieren oder wieder zurücknehmen."""
+    kuk = _aus_diesem_jahr(Kuk, kuk_id)
+    kuk.vakant = "vakant" in request.form
+    db.session.commit()
+    return redirect(url_for("main.einstellungen", _anchor=f"kuk-{kuk.id}"))
 
 
 @bp.post("/einstellungen/kuk/<int:kuk_id>/loeschen")

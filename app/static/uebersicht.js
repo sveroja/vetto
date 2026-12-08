@@ -7,7 +7,7 @@ const planDaten = document.getElementById("plan-daten");
 const API = planDaten.dataset.api; // enthält das Schuljahr
 const nurLesen = Boolean(planDaten.dataset.nurLesen); // alte Version ansehen
 let plan = JSON.parse(planDaten.textContent);
-let gezogen = null; // { kuk_id, eintrag_id?, partner_id?, woche? } während des Ziehens
+let gezogen = null; // { kuk_id, eintrag_id?, partner_id?, woche?, zelle? } während des Ziehens
 let offen = null; // Eintrag im Dialog
 let offenesFeld = null; // Feld im Dialog: { fachgruppe_id, tag, stunde }
 
@@ -46,6 +46,17 @@ const fachVon = ({ fachgruppe_id, tag, stunde }) => plan.felder.find((f) =>
 // Name eines Fachs aus der Beschriftung im Feld-Dialog
 const fachName = (fach) =>
   document.querySelector(`label[for="feld-fach-${fach || "ohne"}"]`).textContent.trim();
+
+// Eigenes Fach der Person. Vakante KuK sind es in allen Stunden.
+const eigenesFach = (e, kuk) => (kuk.vakant ? "VAK" : e.fach);
+
+// Wie fach_text() auf dem Server: bei vakanten Stunden samt dem, was zu vertreten ist
+function fachText(e, kuk) {
+  const fach = eigenesFach(e, kuk) || fachVon(e);
+  const vertreten = fach === "VAK" && [e.fach, fachVon(e)].find((f) => f && f !== "VAK");
+  if (!fach) return "";
+  return fachName(fach) + (vertreten ? ` (${fachName(vertreten)})` : "");
+}
 
 const andereHaelfte = (feld) => ({ ...feld, stunde: partnerStunde(feld.stunde) });
 
@@ -91,9 +102,9 @@ function zeichnen() {
   const kukNachId = new Map(plan.kuk.map((k) => [k.id, k]));
 
   poolListe.replaceChildren(...plan.kuk.map((k) => {
-    const chip = el("div", "chip");
-    chip.title = `${k.name}: ${zahl(k.rest)} von ${zahl(k.wochenstunden)} Wochenstunden frei`;
-    chip.append(el("strong", "", k.kuerzel), el("span", "chip-name text-muted", k.name), restBadge(k));
+    const chip = el("div", k.vakant ? "chip fach-VAK" : "chip");
+    chip.title = `${k.name}${k.vakant ? " (vakant)" : ""}: ${zahl(k.rest)} von ${zahl(k.wochenstunden)} Wochenstunden frei`;
+    chip.append(el("strong", "", k.kuerzel), el("span", k.vakant ? "chip-name" : "chip-name text-muted", k.name), restBadge(k));
     ziehbar(chip, { kuk_id: k.id });
     return chip;
   }));
@@ -104,14 +115,15 @@ function zeichnen() {
     z.className = fach ? `zelle fach-${fach}` : "zelle";
     const hier = plan.eintraege.filter((e) => e.fachgruppe_id === feld.fachgruppe_id &&
       e.tag === feld.tag && e.stunde === feld.stunde)
-      .sort((a, b) => a.woche.localeCompare(b.woche));
+      .sort((a, b) => a.position - b.position || a.woche.localeCompare(b.woche));
     z.replaceChildren(...hier.map((e) => {
       const k = kukNachId.get(e.kuk_id);
       // div statt button: Firefox kann Buttons nicht ziehen.
-      const chip = el("div", e.fach ? `chip eigenes-fach fach-${e.fach}` : "chip");
+      const eigenes = eigenesFach(e, k);
+      const chip = el("div", eigenes ? `chip eigenes-fach fach-${eigenes}` : "chip");
       const anzahl = zahl(inGruppe.get(`${k.id}-${e.fachgruppe_id}`));
-      const fachText = e.fach || fach ? `, ${fachName(e.fach || fach)}` : "";
-      chip.title = `${k.name}${fachText}${e.text ? " – " + e.text : ""}${e.woche ? ", Woche " + e.woche : ""} (${anzahl} Std. in dieser Fachgruppe, ${zahl(k.rest)} frei)`;
+      const fachInfo = fachText(e, k);
+      chip.title = `${k.name}${fachInfo ? ", " + fachInfo : ""}${e.text ? " – " + e.text : ""}${e.woche ? ", Woche " + e.woche : ""} (${anzahl} Std. in dieser Fachgruppe, ${zahl(k.rest)} frei)`;
       chip.append(el("strong", "", k.kuerzel));
       if (e.woche) chip.append(el("span", "woche", e.woche));
       if (e.text) chip.append(el("span", "chip-name", e.text));
@@ -127,8 +139,11 @@ function zeichnen() {
         }
       });
       ziehbar(chip, {
-        kuk_id: k.id, eintrag_id: e.id, partner_id: partnerVon(e)?.id, woche: e.woche,
+        kuk_id: k.id, eintrag_id: e.id, partner_id: partnerVon(e)?.id, woche: e.woche, zelle: z,
       });
+      // Auf eine andere Person im selben Feld gezogen: Plätze tauschen
+      ablageziel(chip, () => gezogen.zelle === z && gezogen.eintrag_id !== e.id, () => [chip],
+        ({ eintrag_id }) => aendern("POST", `${API}/eintraege/${eintrag_id}/tauschen`, { mit: e.id }));
       return chip;
     }));
   }
@@ -217,6 +232,7 @@ function ablageziel(element, erlaubt, markieren, ablegen) {
   element.addEventListener("dragover", (ev) => {
     if (!gezogen || !erlaubt()) return;
     ev.preventDefault();
+    ev.stopPropagation(); // Chips liegen in Zellen, es gilt das innere Ziel
     ev.dataTransfer.dropEffect = gezogen.eintrag_id ? "move" : "copy";
     zielMarkieren(markieren());
   });
@@ -224,8 +240,9 @@ function ablageziel(element, erlaubt, markieren, ablegen) {
     if (!element.contains(ev.relatedTarget)) zielMarkieren([]);
   });
   element.addEventListener("drop", (ev) => {
-    if (!gezogen) return;
+    if (!gezogen || !erlaubt()) return;
     ev.preventDefault();
+    ev.stopPropagation();
     const daten = gezogen;
     // Schon hier aufräumen: Wird der Chip neu gezeichnet, kommt kein dragend mehr.
     ziehenBeenden();
@@ -251,6 +268,7 @@ function dialogOeffnen(eintrag, kuk) {
   offen = eintrag;
   document.getElementById("eintrag-titel").textContent = `${kuk.name} (${kuk.kuerzel}), ${eintrag.stunde}. Stunde`;
   document.getElementById("eintrag-link").href = kuk.url;
+  document.getElementById("eintrag-vakant").hidden = !kuk.vakant;
   textfeld.value = eintrag.text;
   auswaehlen(formular, "fach", eintrag.fach);
   document.querySelector('label[for="eintrag-fach-ohne"]').textContent =

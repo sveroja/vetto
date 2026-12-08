@@ -516,6 +516,11 @@ def test_veroeffentlichte_datenbanken_werden_umgestellt(tmp_path, stand):
         db.engine.dispose()
 
 
+def test_export_dateiname_ohne_version(client):
+    kopf = client.get("/export/uebersicht.csv").headers["Content-Disposition"]
+    assert '"Stundenplan_2026-27_Uebersicht_ohne_Version.csv"' in kopf
+
+
 def test_export_csv(client):
     anlegen(client)
     setzen(client)
@@ -523,8 +528,10 @@ def test_export_csv(client):
         "text": "=1+1;ü", "fach": "EN", "woche": "B"})
     feld_setzen(client, "LF", stunde=5)
     client.post("/kuk/1/fix", data={"tag": 4, "stunde": 1, "text": "Metall"})
+    version = client.get("/api/plan").json["stand"]["version"]
+    assert version
     antwort = client.get("/export/uebersicht.csv")
-    assert "Stundenplan_2026-27_Uebersicht_" in antwort.headers["Content-Disposition"]
+    assert f'"Stundenplan_2026-27_Uebersicht_Version_{version}.csv"' in antwort.headers["Content-Disposition"]
     assert antwort.data.startswith(b"\xef\xbb\xbf")
     zeilen = antwort.data.decode("utf-8-sig").splitlines()
     assert zeilen[1:] == [
@@ -768,7 +775,10 @@ def test_pdf_auswahl(client, client27):
     assert seitenzahl(client.get("/export/auswahl.pdf?uebersicht=1&fg=2&kuk=1&kuk=2")) == 4
     antwort = client.get("/export/auswahl.pdf?kuk=2")
     assert seitenzahl(antwort) == 1
-    assert "Stundenplan_2026-27_BIR_" in antwort.headers["Content-Disposition"]
+    version = client.get("/api/plan").json["stand"]["version"]
+    for endung in ("pdf", "xlsx"):
+        kopf = client.get(f"/export/auswahl.{endung}?kuk=2").headers["Content-Disposition"]
+        assert f'"Stundenplan_2026-27_BIR_Version_{version}.{endung}"' in kopf
     # Nichts oder nur Unbekanntes gewählt
     for frage in ("", "?kuk=99&fg=x"):
         antwort = client.get(f"/export/auswahl.pdf{frage}", follow_redirects=False)
@@ -816,3 +826,144 @@ def test_excel_blattnamen_und_formeln(client):
     wb = excel(client, "fg=1&fg=2&fg=3&fg=4")
     assert wb.sheetnames == ["=1+1", "A-B- -x---", "a-b- -X--- (2)", "Sehr langer Name einer Fachgrup"]
     assert (wb["=1+1"]["A1"].value, wb["=1+1"]["A1"].data_type) == ("=1+1", "s")
+
+
+def vakant(client, an=True, kuk=1):
+    return client.post(f"/einstellungen/kuk/{kuk}/vakant", data={"vakant": "on"} if an else {})
+
+
+def test_vakant_fuer_einzelne_stunde_und_feld(client):
+    anlegen(client)
+    anlegen(client, kuerzel="BIR")
+    setzen(client, kuk=1)
+    setzen(client, kuk=2)
+    feld_setzen(client, "LF", doppelstunde=True)
+    client.patch(f"/api/eintraege/{eintrag_id(client, 1)}", json={"fach": "VAK"})
+    zeilen = client.get("/export/uebersicht.csv").data.decode("utf-8-sig").splitlines()
+    assert [z.split(";")[7] for z in zeilen[1:]] == ["Vakant (Lernfeld)"] + ["Lernfeld"] * 3
+    feld_setzen(client, "VAK")
+    assert client.get("/kuk/2").text.count('class="block fach-VAK"') == 1
+
+
+def test_vakant_fuer_ganze_person(client, client27):
+    anlegen(client)
+    anlegen(client, kuerzel="BIR")
+    setzen(client, kuk=1)
+    setzen(client, kuk=2)
+    feld_setzen(client, "LF", doppelstunde=True)
+    client.patch(f"/api/eintraege/{eintrag_id(client, 1)}", json={"fach": "WIPO"})
+    client.post("/kuk/1/fix", data={"tag": 4, "stunde": 8, "text": "Metall"})
+    vorher = client.get("/api/plan").json
+
+    assert vakant(client).location == "/2026/einstellungen#kuk-1"
+    plan = client.get("/api/plan").json
+    assert [k["vakant"] for k in plan["kuk"]] == [True, False]
+    assert plan["eintraege"] == vorher["eintraege"]  # Fächer bleiben erhalten
+    html = client.get("/kuk/1").text
+    assert html.count('class="block fach-VAK"') == 3  # auch die fixe Stunde
+    assert "Vakant (WiPo)" in html and "Vakant (Lernfeld)" in html and "Vakant · Metall" in html
+    assert 'class="block fach-VAK"' not in client.get("/kuk/2").text
+    wb = excel(client, "fg=1&kuk=1")
+    farben = [wb["Fachgruppe 1"].cell(z, 2).fill.fgColor.rgb[2:] for z in (6, 7)]
+    assert farben == ["D6202A", "237A3B"]
+    assert wb["AHO Ahorn"]["F13"].value == "fix\nVakant · Metall"
+    assert client.get("/export/auswahl.pdf?uebersicht=1&fg=1&kuk=1").status_code == 200
+    # Name ändern lässt den Schalter in Ruhe
+    client.post("/einstellungen/kuk/1", data={
+        "vorname": "Anna", "nachname": "Ahorn", "kuerzel": "AHO", "wochenstunden": "9"})
+    assert client.get("/api/plan").json["kuk"][0]["vakant"] is True
+
+    neues_jahr(client)
+    assert client27.get("/api/plan").json["kuk"][0]["vakant"] is False
+    assert vakant(client27).status_code == 404  # Person aus dem anderen Schuljahr
+    vakant(client, an=False)
+    assert 'fach-VAK' not in client.get("/kuk/1").text
+
+
+def test_datenbank_ohne_vakant(tmp_path):
+    """Letzter veröffentlichter Stand."""
+    optionen = {"instance_dir": tmp_path, "WTF_CSRF_ENABLED": False}
+    app = create_app(**optionen)
+    anlegen(app.test_client())
+    with app.app_context():
+        db.session.execute(db.text("ALTER TABLE kuk DROP COLUMN vakant"))
+        db.session.commit()
+        db.engine.dispose()
+    app = create_app(**optionen)
+    c = app.test_client()
+    assert [k["vakant"] for k in c.get("/api/plan").json["kuk"]] == [False]
+    vakant(c)
+    assert [k["vakant"] for k in c.get("/api/plan").json["kuk"]] == [True]
+    with app.app_context():
+        db.engine.dispose()
+
+
+def reihe(client, stunde=1, pfad="/export/uebersicht.csv"):
+    zeilen = client.get(pfad).data.decode("utf-8-sig").splitlines()[1:]
+    return [z.split(";")[4] for z in zeilen if z.startswith(f"Fachgruppe 1;Mo;{stunde};")]
+
+
+def test_reihenfolge_im_feld(client, client27, uhr):
+    for kuerzel in ("AHO", "BIR", "CED"):
+        anlegen(client, kuerzel=kuerzel)
+    for kuk in (3, 1, 2):
+        setzen(client, kuk=kuk)
+    assert reihe(client) == ["CED", "AHO", "BIR"]  # wie gesetzt
+
+    def eid(kuk, stunde=1):
+        return next(e["id"] for e in client.get("/api/plan").json["eintraege"]
+                    if (e["kuk_id"], e["stunde"]) == (kuk, stunde))
+
+    def tauschen(a, b):
+        return client.post(f"/api/eintraege/{a}/tauschen", json={"mit": b}).status_code
+
+    uhr(12, 7, 14, 0)
+    assert tauschen(eid(3), eid(2)) == 200
+    assert reihe(client) == ["BIR", "AHO", "CED"]
+    assert reihe(client, stunde=2) == ["CED", "AHO", "BIR"]  # nur die eine Stunde
+    ws = excel(client, "fg=1")["Fachgruppe 1"]
+    assert [ws.cell(z, 2).value for z in (6, 7, 8)] == ["BIR", "AHO", "CED"]
+
+    # Nur innerhalb eines Feldes
+    assert tauschen(eid(1), eid(2, stunde=2)) == 409
+    assert tauschen(eid(1), 999) == 404
+    # Text ändern behält den Platz, Wegziehen und Zurückkommen stellt ans Ende
+    client.patch(f"/api/eintraege/{eid(2)}", json={"text": "R1", "doppelstunde": True})
+    assert reihe(client) == ["BIR", "AHO", "CED"]
+    neues_jahr(client, umfang="alles")
+    assert reihe(client27) == ["BIR", "AHO", "CED"]
+    for tag in (1, 0):
+        client.patch(f"/api/eintraege/{eid(2)}", json={
+            "fachgruppe_id": 1, "tag": tag, "stunde": 1, "doppelstunde": True})
+    assert reihe(client) == ["AHO", "CED", "BIR"]
+    # Die Reihenfolge gehört zur Version
+    assert version(client) == "07.12-2"
+    client.post("/versionen/1/wiederherstellen")
+    assert reihe(client) == ["CED", "AHO", "BIR"]
+
+
+def test_datenbank_ohne_position(tmp_path):
+    optionen = {"instance_dir": tmp_path, "WTF_CSRF_ENABLED": False}
+    app = create_app(**optionen)
+    c = app.test_client()
+    anlegen(c)
+    anlegen(c, kuerzel="BIR")
+    setzen(c, kuk=1)
+    setzen(c, kuk=2)
+    with app.app_context():
+        v = versionen.aktuelle_version(2026)
+        v.eintraege = [{k: w for k, w in e.items() if k != "position"} for e in v.eintraege]
+        db.session.commit()
+        db.session.execute(db.text("ALTER TABLE eintrag DROP COLUMN position"))
+        db.session.commit()
+        db.engine.dispose()
+    app = create_app(**optionen)
+    c = app.test_client()
+    assert reihe(c) == ["AHO", "BIR"]
+    with app.app_context():
+        assert versionen.inhalt(versionen.aktuelle_version(2026)) == versionen._schnappschuss(2026)
+    ids = [e["id"] for e in c.get("/api/plan").json["eintraege"] if e["stunde"] == 1]
+    assert c.post(f"/api/eintraege/{ids[0]}/tauschen", json={"mit": ids[1]}).status_code == 200
+    assert reihe(c) == ["BIR", "AHO"]
+    with app.app_context():
+        db.engine.dispose()

@@ -40,6 +40,12 @@ geöffneten: nur mit den KuK oder als vollständige Kopie. Das Schuljahr steht i
 - Das Fach (Lernfeld, Kommunikation, Englisch, WiPo) gilt für das ganze Feld und lässt sich auch in leeren
   Feldern setzen. Einzelne KuK können davon abweichen und ein eigenes Fach haben. Beim Verschieben nehmen
   sie es mit. Wird das Fach des Feldes neu gesetzt, gilt es wieder für alle darin.
+- „Vakant“ (rot, bei Krankheit und Vertretung) lässt sich wie ein Fach für ein Feld oder eine Person setzen.
+  Der Schalter in den Einstellungen gilt für alle Stunden einer Person samt fixen. Ihre Fächer bleiben
+  gespeichert und sind nach dem Ausschalten wieder da. Der Schalter gehört nicht zu den Versionen.
+- Die Reihenfolge in einem Feld ist frei, z.B. für einen Differenzierungsplan: eine Person auf eine andere im
+  selben Feld ziehen, dann tauschen beide die Plätze. Das gilt nur für diese eine Stunde, nicht für die
+  Doppelstunde, und auch in allen Exporten. Neu Dazugekommene stehen am Ende.
 - Die Zahl an einem Eintrag im Plan sind die Stunden der Person in dieser Fachgruppe, links stehen die freien.
 - Frei = Wochenstunden − fixe Stunden − verplante Stunden. Unter 0 ist erlaubt und wird rot.
 
@@ -52,6 +58,7 @@ geöffneten: nur mit den KuK oder als vollständige Kopie. Das Schuljahr steht i
   ohne KuK, stehen mit leerem Namen darin.
 
 Fixe Stunden stehen nur in den Blättern und Listen der jeweiligen Person.
+Der Dateiname nennt die Version des Plans, z.B. `Stundenplan_2026-27_Uebersicht_Version_07.12-2.csv`.
 
 ## Versionen
 
