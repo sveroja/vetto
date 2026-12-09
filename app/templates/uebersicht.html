@@ -19,6 +19,7 @@
   </form>
 </div>
 {% else %}
+{% include "_reiter.html" %}
 <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
   <span class="small text-muted me-auto" id="stand"></span>
   <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.export_uebersicht_csv') }}">CSV</a>
@@ -119,6 +120,10 @@
       <div class="form-check mb-3" id="export-uebersicht-zeile">
         <input class="form-check-input" type="checkbox" name="uebersicht" value="1" id="export-uebersicht">
         <label class="form-check-label" for="export-uebersicht">Übersicht (alle Fachgruppen auf einer Seite)</label>
+      </div>
+      <div class="form-check mb-3">
+        <input class="form-check-input" type="checkbox" name="praesenz" value="1" id="export-praesenz">
+        <label class="form-check-label" for="export-praesenz">Präsenz (alle KuK auf einem Blatt)</label>
       </div>
       {% for name, titel, blaetter in [("fg", "Fachgruppen", fachgruppen), ("kuk", "KuK", nav_kuk)] if blaetter %}
       <fieldset class="mb-3">

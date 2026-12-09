@@ -138,7 +138,7 @@ def _feld_setzen(fachgruppe, tag, stunde, fach):
 def _termin_pruefen(kuk, tag, stunde, woche, ausser=()):
     e = kuk.konflikt(tag, stunde, woche, ausser)
     if e:
-        wo = "fix" if e.ist_fix else e.fachgruppe.name
+        wo = e.art
         if e.woche:
             wo += f", {WOCHEN[e.woche]}"
         if e.text:
@@ -148,7 +148,7 @@ def _termin_pruefen(kuk, tag, stunde, woche, ausser=()):
         )
 
 
-def _eintragen(kuk, fachgruppe, tag, stunde, woche, text="", doppelstunde=True):
+def _eintragen(kuk, fachgruppe, tag, stunde, woche, text="", doppelstunde=True, praesenz=False):
     """Neuer Einsatz. Ist die andere Hälfte der Doppelstunde belegt, nur die eine."""
     _termin_pruefen(kuk, tag, stunde, woche)
     stunden = [stunde]
@@ -156,9 +156,17 @@ def _eintragen(kuk, fachgruppe, tag, stunde, woche, text="", doppelstunde=True):
         stunden.append(partner_stunde(stunde))
     for s in stunden:
         kuk.eintraege.append(Eintrag(
-            fachgruppe=fachgruppe, tag=tag, stunde=s, woche=woche, text=text,
+            fachgruppe=fachgruppe, tag=tag, stunde=s, woche=woche, text=text, praesenz=praesenz,
             position=_letzte_position(fachgruppe, tag, s),
         ))
+
+
+def _zielstunden(betroffen, stunde):
+    """Wohin verschoben wird. Eine Doppelstunde bleibt im Raster: erste Hälfte auf 1, 3, 5 oder 7."""
+    if len(betroffen) == 2:
+        erste = min(stunde, partner_stunde(stunde))
+        return [erste + (b.stunde - 1) % 2 for b in betroffen]
+    return [stunde]
 
 
 def _mit_partner(eintrag, doppelstunde):
@@ -198,7 +206,7 @@ def _plan(version=None):
         eintraege = [
             {"id": e.id, "kuk_id": k.id, "fachgruppe_id": e.fachgruppe_id,
              "tag": e.tag, "stunde": e.stunde, "woche": e.woche, "text": e.text,
-             "fach": e.fach, "position": e.position}
+             "fach": e.fach, "position": e.position, "praesenz": e.praesenz}
             for k in kuk for e in k.eintraege
         ]
     felder = version.felder if version else [
@@ -207,7 +215,8 @@ def _plan(version=None):
     ]
     belegt = Counter()
     for e in eintraege:
-        belegt[e["kuk_id"]] += 0.5 if e["woche"] else 1
+        if not e["praesenz"]:
+            belegt[e["kuk_id"]] += 0.5 if e["woche"] else 1
     return {
         "kuk": [
             {"id": k.id, "name": k.name, "kuerzel": k.kuerzel,
@@ -245,6 +254,18 @@ def uebersicht():
     )
 
 
+@bp.get("/praesenz")
+def praesenz_uebersicht():
+    """Wer wann anwesend ist, aus den Präsenzzeiten der Personen."""
+    termine = {}
+    for e in _praesenz_eintraege():
+        termine.setdefault((e.tag, e.stunde), []).append(e)
+    return render_template(
+        "praesenz.html", termine=termine, tage=TAGE, stunden=STUNDEN,
+        ohne=[k for k in alle_kuk(g.jahr) if not k.praesenz],
+    )
+
+
 # --- Export ---------------------------------------------------------------
 
 def _download(inhalt, name, endung):
@@ -270,14 +291,24 @@ def _standzeile():
 def _kuk_zeile(kuk):
     werte = (("Wochenstunden", kuk.wochenstunden), ("fix", kuk.fix),
              ("verplant", kuk.verplant), ("frei", kuk.rest))
+    if kuk.praesenz:
+        werte += (("Präsenz", kuk.praesenz),)
     summen = " · ".join(f"{n}: {w:g}".replace(".", ",") for n, w in werte)
     return f"{'Vakant · ' if kuk.vakant else ''}{summen} · {_standzeile()}"
 
 
 def _verplante_eintraege():
     return sorted(
-        (e for k in alle_kuk(g.jahr) for e in k.eintraege if not e.ist_fix),
+        (e for k in alle_kuk(g.jahr) for e in k.eintraege if e.ist_verplant),
         key=lambda e: (e.fachgruppe_id, e.tag, e.stunde, e.position, e.woche),
+    )
+
+
+def _praesenz_eintraege():
+    """Präsenz aller KuK, im Feld nach Woche und dann wie die KuK-Liste."""
+    return sorted(
+        (e for k in alle_kuk(g.jahr) for e in k.eintraege if e.praesenz),
+        key=lambda e: (e.tag, e.stunde, e.woche),
     )
 
 
@@ -308,13 +339,15 @@ def export_auswahl(endung):
         kuk=[k for k in alle_kuk(g.jahr) if str(k.id) in kuk_ids],
         alle_fachgruppen=fachgruppen, eintraege=_verplante_eintraege(),
         felder=alle_felder(g.jahr), stand=_standzeile(), kuk_zeile=_kuk_zeile,
+        praesenz="praesenz" in request.args, praesenz_eintraege=_praesenz_eintraege(),
     )
-    blaetter = auswahl.fachgruppen + auswahl.kuk
+    blaetter = auswahl.fachgruppen + auswahl.kuk + (["Präsenz"] if auswahl.praesenz else [])
     if not (blaetter or auswahl.uebersicht):
         raise Eingabefehler("Bitte mindestens ein Blatt für den Export auswählen.")
     name = "Auswahl"
     if len(blaetter) == 1 and not auswahl.uebersicht:
-        name = auswahl.kuk[0].kuerzel if auswahl.kuk else auswahl.fachgruppen[0].name
+        name = (auswahl.kuk[0].kuerzel if auswahl.kuk
+                else auswahl.fachgruppen[0].name if auswahl.fachgruppen else "Praesenz")
     inhalt = export.pdf(auswahl) if endung == "pdf" else export_excel.excel(auswahl)
     return _download(inhalt, name, endung)
 
@@ -380,7 +413,7 @@ def _json():
 def _geplanter_eintrag(eintrag_id):
     # Fixe Stunden werden nur auf der Seite der Person bearbeitet.
     e = db.session.get(Eintrag, eintrag_id)
-    if e is None or e.ist_fix or e.kuk.schuljahr != g.jahr:
+    if e is None or not e.ist_verplant or e.kuk.schuljahr != g.jahr:
         raise Eingabefehler("Der Eintrag wurde inzwischen gelöscht.", 404)
     return e
 
@@ -396,7 +429,7 @@ def _eingabefehler(fehler):
 
 def _zurueck():
     """Seite, auf der das fehlerhafte Formular stand."""
-    if request.endpoint in ("main.fix_speichern", "main.fix_loeschen"):
+    if request.endpoint in ("main.fix_speichern", "main.fix_loeschen", "main.praesenz_setzen"):
         return url_for("main.kuk_plan", kuk_id=request.view_args["kuk_id"])
     if request.endpoint == "main.kuk_bearbeiten":
         return request.path
@@ -438,12 +471,7 @@ def api_aendern(eintrag_id):
     if "tag" in daten:
         fg = _fachgruppe(daten)
         tag, stunde = _termin(daten)
-        if len(betroffen) == 2:
-            # Eine Doppelstunde bleibt im Raster: erste Hälfte auf 1, 3, 5 oder 7.
-            erste = min(stunde, partner_stunde(stunde))
-            ziele = [erste + (b.stunde - 1) % 2 for b in betroffen]
-        else:
-            ziele = [stunde]
+        ziele = _zielstunden(betroffen, stunde)
     for stunde in ziele:
         _termin_pruefen(e.kuk, tag, stunde, woche, ausser=betroffen)
     positionen = [
@@ -512,9 +540,10 @@ def kuk_plan(kuk_id):
 
 
 def _fixe_stunde(kuk):
+    """Fixe Stunde oder Präsenz der Person, beides wird auf ihrer Seite bearbeitet."""
     e = db.session.get(Eintrag, _ganzzahl(request.form.get("eintrag_id")))
-    if e is None or e.kuk is not kuk or not e.ist_fix:
-        raise Eingabefehler("Die fixe Stunde wurde inzwischen gelöscht.", 404)
+    if e is None or e.kuk is not kuk or e.ist_verplant:
+        raise Eingabefehler("Der Eintrag wurde inzwischen gelöscht.", 404)
     return e
 
 
@@ -542,6 +571,29 @@ def fix_loeschen(kuk_id):
     kuk = _aus_diesem_jahr(Kuk, kuk_id)
     for b in _mit_partner(_fixe_stunde(kuk), "doppelstunde" in request.form):
         db.session.delete(b)
+    _speichern()
+    return redirect(url_for("main.kuk_plan", kuk_id=kuk.id))
+
+
+@bp.post("/kuk/<int:kuk_id>/praesenz")
+def praesenz_setzen(kuk_id):
+    """Präsenz per Drag and Drop: neu als Doppelstunde oder, mit eintrag_id, samt
+    der anderen Hälfte verschieben. Nur in freie Stunden."""
+    kuk = _aus_diesem_jahr(Kuk, kuk_id)
+    tag, stunde = _termin(request.form)
+    if request.form.get("eintrag_id"):
+        e = _fixe_stunde(kuk)
+        if not e.praesenz:
+            raise Eingabefehler("Fixe Stunden lassen sich nicht verschieben.")
+        betroffen = _mit_partner(e, True)
+        ziele = _zielstunden(betroffen, stunde)
+        for s in ziele:
+            _termin_pruefen(kuk, tag, s, e.woche, ausser=betroffen)
+        for b, s in zip(betroffen, ziele):
+            b.tag, b.stunde = tag, s
+    else:
+        woche = kuk.freie_woche(tag, stunde)
+        _eintragen(kuk, None, tag, stunde, woche or "", praesenz=True)
     _speichern()
     return redirect(url_for("main.kuk_plan", kuk_id=kuk.id))
 

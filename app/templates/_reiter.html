@@ -1,0 +1,5 @@
+{# Reiter der Übersicht: Fachgruppen und Präsenz #}
+<ul class="nav nav-tabs mb-2 d-print-none">
+  <li class="nav-item"><a class="nav-link {{ 'active' if request.endpoint == 'main.uebersicht' }}" href="{{ url_for('main.uebersicht') }}">Fachgruppen</a></li>
+  <li class="nav-item"><a class="nav-link {{ 'active' if request.endpoint == 'main.praesenz_uebersicht' }}" href="{{ url_for('main.praesenz_uebersicht') }}">Präsenz</a></li>
+</ul>

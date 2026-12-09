@@ -16,8 +16,13 @@
   Wochenstunden: <strong>{{ kuk.wochenstunden|stunden }}</strong> ·
   fix: <strong>{{ kuk.fix|stunden }}</strong> ·
   verplant: <strong>{{ kuk.verplant|stunden }}</strong> ·
-  frei: <strong class="{{ 'text-danger' if kuk.rest < 0 }}">{{ kuk.rest|stunden }}</strong>
+  frei: <strong class="{{ 'text-danger' if kuk.rest < 0 }}">{{ kuk.rest|stunden }}</strong>{% if kuk.praesenz %} ·
+  Präsenz: <strong>{{ kuk.praesenz|stunden }}</strong>{% endif %}
 </p>
+<div class="praesenz-ablage d-print-none mb-2" id="praesenz-ablage">
+  <div class="block block-praesenz praesenz-vorlage" draggable="true" data-praesenz-ziehen data-eintrag=""><strong>Präsenz</strong></div>
+  <span class="small text-muted">In eine freie Stunde ziehen (setzt die Doppelstunde). Präsenz im Plan verschieben oder zum Entfernen hierher zurückziehen. Sie zählt nicht zu den Wochenstunden.</span>
+</div>
 
 {% if stand.version %}<p class="small text-muted mb-2">Schuljahr {{ jahr|jahr_name }} · Version {{ stand.version }} · Plan zuletzt bearbeitet: {{ stand.zuletzt }}</p>{% endif %}
 <div class="card">
@@ -29,12 +34,21 @@
         <th scope="row">{{ s }}</th>
         {% for t in tage %}
         {% set tag = loop.index0 %}
-        <td>
+        <td class="termin" data-tag="{{ tag }}" data-stunde="{{ s }}">
           {% for e in kuk.am(tag, s) %}
-          {% if e.ist_fix %}
+          {% if e.praesenz %}
+          {# div statt button: Firefox kann Buttons nicht ziehen. #}
+          <div class="block block-praesenz" role="button" tabindex="0" draggable="true" data-praesenz-ziehen
+               data-bs-toggle="modal" data-bs-target="#fix-modal" data-art="Präsenz"
+               data-eintrag="{{ e.id }}" data-tag="{{ tag }}" data-stunde="{{ s }}" data-termin="{{ t }}, {{ s }}. Stunde"
+               data-text="{{ e.text }}" data-woche="{{ e.woche }}"
+               data-doppel-moeglich="{{ '1' if e.partner }}" data-doppel-an="{{ '1' if e.partner and e.partner.text == e.text }}">
+            <strong>Präsenz</strong>{% if e.woche %} <em>{{ wochen[e.woche] }}</em>{% endif %}{% if e.text %}<br>{{ e.text }}{% endif %}
+          </div>
+          {% elif e.ist_fix %}
           {# Ganze Doppelstunde nur bei gleichem Text vorauswählen, damit nichts überschrieben wird. #}
           <button type="button" class="block {{ 'fach-VAK' if kuk.vakant else 'block-fix' }}" data-bs-toggle="modal" data-bs-target="#fix-modal"
-                  data-eintrag="{{ e.id }}" data-tag="{{ tag }}" data-stunde="{{ s }}" data-termin="{{ t }}, {{ s }}. Stunde"
+                  data-art="Fixe Stunde" data-eintrag="{{ e.id }}" data-tag="{{ tag }}" data-stunde="{{ s }}" data-termin="{{ t }}, {{ s }}. Stunde"
                   data-text="{{ e.text }}" data-woche="{{ e.woche }}"
                   data-doppel-moeglich="{{ '1' if e.partner }}" data-doppel-an="{{ '1' if e.partner and e.partner.text == e.text }}">
             <strong>fix</strong>{% if e.woche %} <em>{{ wochen[e.woche] }}</em>{% endif %}{% if kuk.vakant or e.text %}<br>{{ [fach_text(e, felder), e.text]|select|join(" · ") }}{% endif %}
@@ -48,7 +62,7 @@
           {% if frei is not none %}
           {% set doppel = not kuk.konflikt(tag, partner_stunde(s), frei) %}
           <button type="button" class="block block-leer{{ ' block-klein' if frei }}" data-bs-toggle="modal" data-bs-target="#fix-modal"
-                  data-eintrag="" data-tag="{{ tag }}" data-stunde="{{ s }}" data-termin="{{ t }}, {{ s }}. Stunde"
+                  data-art="Fixe Stunde" data-eintrag="" data-tag="{{ tag }}" data-stunde="{{ s }}" data-termin="{{ t }}, {{ s }}. Stunde"
                   data-text="" data-woche="{{ frei }}"
                   data-doppel-moeglich="{{ '1' if doppel }}" data-doppel-an="{{ '1' if doppel }}"
                   aria-label="Fixe Stunde eintragen: {{ t }}, {{ s }}. Stunde{{ ', ' ~ wochen[frei] if frei }}">+{{ ' ' ~ wochen[frei] if frei }}</button>
@@ -62,6 +76,7 @@
 </div>
 <p class="text-muted small mt-2 d-print-none">
   Freies Feld anklicken, um eine fixe Stunde einzutragen (z.B. aus einer anderen Abteilung).
+  Präsenz anklicken, um Woche, Text oder Doppelstunde zu ändern.
   Felder mit Fachgruppe kommen aus der <a href="{{ url_for('main.uebersicht') }}">Übersicht</a> und werden dort geändert.
 </p>
 
@@ -104,9 +119,14 @@
     auswaehlen(form, "woche", d.woche);
     form.elements.doppelstunde.checked = Boolean(d.doppelAn);
     document.getElementById("fix-doppel-zeile").hidden = !d.doppelMoeglich;
-    document.getElementById("fix-titel").textContent = "Fixe Stunde: " + d.termin;
+    document.getElementById("fix-titel").textContent = `${d.art}: ${d.termin}`;
     document.getElementById("fix-loeschen").hidden = !d.eintrag;
   });
   modal.addEventListener("shown.bs.modal", () => document.getElementById("fix-text").focus());
 </script>
+<script type="application/json" id="praesenz-adressen">{{ {
+  "setzen": url_for("main.praesenz_setzen", kuk_id=kuk.id),
+  "loeschen": url_for("main.fix_loeschen", kuk_id=kuk.id),
+}|tojson }}</script>
+<script src="{{ url_for('static', filename='praesenz.js') }}"></script>
 {% endblock %}

@@ -33,6 +33,7 @@ FARBEN = {
     "EN": (HexColor("#b5e0fb"), HexColor("#1d2b38")),
     "WIPO": (HexColor("#1c3f94"), white),
     "VAK": (HexColor("#d6202a"), white),
+    "PRAES": (HexColor("#dcf0f2"), HexColor("#1d2b38")),  # wie .block-praesenz
 }
 SEITE = landscape(A4)
 RAND = 10 * mm
@@ -51,6 +52,8 @@ class Auswahl:
     felder: dict
     stand: str
     kuk_zeile: Callable  # Unterzeile für eine Person
+    praesenz: bool = False  # Blatt mit der Präsenz aller KuK
+    praesenz_eintraege: list = ()
 
     def eintraege_von_gruppe(self, fg):
         return [e for e in self.eintraege if e.fachgruppe_id == fg.id]
@@ -64,8 +67,13 @@ def text_uebersicht(e):
     return f"{e.kuk.kuerzel}{woche} {e.text}".strip()
 
 
+def farbschluessel(e, felder):
+    """Schlüssel in FARBEN: Präsenz hat ihre eigene Farbe, sonst das Fach."""
+    return "PRAES" if e.praesenz else fach_von(e, felder)
+
+
 def text_person(e, felder):
-    kopf = "fix" if e.ist_fix else e.fachgruppe.name
+    kopf = e.art
     woche = f", {WOCHEN[e.woche]}" if e.woche else ""
     details = " · ".join(t for t in (fach_text(e, felder), e.text) if t)
     return f"{kopf}{woche}" + (f"\n{details}" if details else "")
@@ -91,7 +99,7 @@ def _csv(zeilen):
 
 def _csv_zeile(e, felder):
     return [
-        "fix" if e.ist_fix else _zelle(e.fachgruppe.name),
+        _zelle(e.art),
         TAGE[e.tag], e.stunde, WOCHEN[e.woche],
         _zelle(e.kuk.kuerzel), _zelle(e.kuk.nachname), _zelle(e.kuk.vorname),
         fach_text(e, felder), _zelle(e.text),
@@ -176,7 +184,7 @@ def _einpassen(c, inhalt, x, oben, breite, hoehe):
     rahmen.drawOn(c, x, oben - h)
 
 
-def _seitenkopf(c, titel, unterzeile):
+def _seitenkopf(c, titel, unterzeile, legende=True):
     """Titel, Stand und Legende. Gibt die Oberkante für den Inhalt zurück."""
     breite, hoehe = SEITE
     y = hoehe - RAND - 10
@@ -187,7 +195,7 @@ def _seitenkopf(c, titel, unterzeile):
     c.setFont(SCHRIFT, 8)
     c.drawString(RAND, y - 13, unterzeile)
     x = breite - RAND
-    for fach in reversed([f for f in FAECHER if f]):
+    for fach in reversed([f for f in FAECHER if f and legende]):
         flaeche, schrift = FARBEN[fach]
         w = pdfmetrics.stringWidth(FAECHER[fach], SCHRIFT, 8) + 8
         x -= w + 3
@@ -245,11 +253,18 @@ def _seite_kuk(c, kuk, auswahl):
     hoehe, felder = oben - RAND, auswahl.felder
 
     def text(e):
-        return _markup(text_person(e, felder),
-                       "fix" if e.ist_fix else e.fachgruppe.name)
+        return _markup(text_person(e, felder), e.art)
 
     plan = _raster(auswahl.eintraege_von_kuk(kuk), text,
-                   lambda e: FARBEN[fach_von(e, felder)], INNEN, hoehe - 2, 9)
+                   lambda e: FARBEN[farbschluessel(e, felder)], INNEN, hoehe - 2, 9)
+    _einpassen(c, [plan], RAND, oben, INNEN, hoehe)
+
+
+def _seite_praesenz(c, auswahl):
+    oben = _seitenkopf(c, "Präsenz aller KuK", auswahl.stand, legende=False)
+    hoehe = oben - RAND
+    plan = _raster(auswahl.praesenz_eintraege, lambda e: _markup(text_uebersicht(e), e.kuk.kuerzel),
+                   lambda e: FARBEN["PRAES"], INNEN, hoehe - 2, 9)
     _einpassen(c, [plan], RAND, oben, INNEN, hoehe)
 
 
@@ -257,6 +272,8 @@ def pdf(auswahl):
     """Eine Seite pro gewähltem Blatt, mit Lesezeichen."""
     seiten = [("Übersicht", lambda c: _seite_uebersicht(c, auswahl))] if auswahl.uebersicht else []
     seiten += [(fg.name, lambda c, fg=fg: _seite_gruppe(c, fg, auswahl)) for fg in auswahl.fachgruppen]
+    if auswahl.praesenz:
+        seiten.append(("Präsenz", lambda c: _seite_praesenz(c, auswahl)))
     seiten += [(k.name, lambda c, k=k: _seite_kuk(c, k, auswahl)) for k in auswahl.kuk]
     puffer = io.BytesIO()
     c = Canvas(puffer, pagesize=SEITE)

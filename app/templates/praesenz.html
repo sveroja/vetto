@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% set container = "container-fluid" %}
+{% block title %}Präsenz{% endblock %}
+{% block content %}
+{% include "_reiter.html" %}
+<div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+  <h1 class="h5 mb-0 me-auto">Präsenz aller KuK</h1>
+  <div class="d-print-none">
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.export_auswahl', endung='xlsx', praesenz=1) }}">Excel</a>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.export_auswahl', endung='pdf', praesenz=1) }}">PDF</a>
+    <button class="btn btn-sm btn-outline-secondary" type="button" onclick="window.print()">drucken</button>
+  </div>
+</div>
+<p class="small text-muted mb-2 d-print-none">
+  Präsenz wird im Plan der einzelnen Person gesetzt: unter „KuK-Pläne“ oder per Klick auf ein Kürzel.
+</p>
+<div class="card">
+  <table class="plan plan-praesenz">
+    <thead><tr><th scope="col"><span class="visually-hidden">Stunde</span></th>{% for t in tage %}<th scope="col">{{ t }}</th>{% endfor %}</tr></thead>
+    <tbody>
+    {% for s in stunden %}
+      <tr>
+        <th scope="row">{{ s }}</th>
+        {% for t in tage %}
+        <td>
+          {% for e in termine.get((loop.index0, s), []) %}
+          <a class="chip praesenz-chip" href="{{ url_for('main.kuk_plan', kuk_id=e.kuk.id) }}"
+             title="{{ e.kuk.name }}{{ ', ' ~ wochen[e.woche] if e.woche }}{{ ' – ' ~ e.text if e.text }}"><strong>{{ e.kuk.kuerzel }}</strong>{% if e.woche %}<span class="woche">{{ e.woche }}</span>{% endif %}</a>
+          {% endfor %}
+        </td>
+        {% endfor %}
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% if ohne %}
+<p class="small text-muted mt-2">
+  Noch ohne Präsenz:
+  {% for k in ohne %}<a href="{{ url_for('main.kuk_plan', kuk_id=k.id) }}" title="{{ k.name }}">{{ k.kuerzel }}</a>{{ ", " if not loop.last }}{% endfor %}
+</p>
+{% endif %}
+{% endblock %}

@@ -967,3 +967,122 @@ def test_datenbank_ohne_position(tmp_path):
     assert reihe(c) == ["BIR", "AHO"]
     with app.app_context():
         db.engine.dispose()
+
+
+def praesenz(client, kuk=1, **daten):
+    return client.post(f"/kuk/{kuk}/praesenz", data=daten, follow_redirects=True)
+
+
+def praesenzen(client):
+    return sorted((e["tag"], e["stunde"], e["woche"], e["text"])
+                  for e in client.get("/api/plan").json["eintraege"] if e["praesenz"])
+
+
+def praesenz_id(client, stunde):
+    return next(e["id"] for e in client.get("/api/plan").json["eintraege"]
+                if e["praesenz"] and e["stunde"] == stunde)
+
+
+def test_praesenz_setzen_zaehlt_nicht(client):
+    anlegen(client)
+    praesenz(client, tag=0, stunde=2)
+    assert praesenzen(client) == [(0, 1, "", ""), (0, 2, "", "")]  # Doppelstunde
+    assert rest(client) == 2.5
+    html = client.get("/kuk/1").text
+    assert "Präsenz: <strong>2</strong>" in html and "fix: <strong>0</strong>" in html
+    # Nur in freie Stunden, in beide Richtungen
+    antwort = setzen(client)
+    assert antwort.status_code == 409 and "Präsenz" in antwort.json["fehler"]
+    setzen(client, tag=1)
+    assert "schon belegt" in praesenz(client, tag=1, stunde=1).text
+    # Ist nur Woche B frei, dann Woche B
+    client.patch(f"/api/eintraege/{eintrag_id(client, 1)}", json={"woche": "A"})
+    client.post("/kuk/1/fix", data={"tag": 3, "stunde": 1, "woche": "A"})
+    praesenz(client, tag=3, stunde=1)
+    assert (3, 1, "B", "") in praesenzen(client)
+
+
+def test_praesenz_verschieben_aendern_entfernen(client):
+    anlegen(client)
+    praesenz(client, tag=0, stunde=1)
+    praesenz(client, tag=2, stunde=3, eintrag_id=praesenz_id(client, 2))
+    assert praesenzen(client) == [(2, 3, "", ""), (2, 4, "", "")]
+    # Ändern über den Dialog der fixen Stunden, bleibt Präsenz
+    client.post("/kuk/1/fix", data={
+        "eintrag_id": praesenz_id(client, 3), "text": "Aufsicht", "woche": "A",
+        "doppelstunde": "on"})
+    assert praesenzen(client) == [(2, 3, "A", "Aufsicht"), (2, 4, "A", "Aufsicht")]
+    # Fixe Stunden lassen sich nicht ziehen, Präsenz nicht über die Übersicht löschen
+    client.post("/kuk/1/fix", data={"tag": 4, "stunde": 1})
+    fix = next(e["id"] for e in client.get("/api/plan").json["eintraege"] if e["tag"] == 4)
+    assert "nicht verschieben" in praesenz(client, tag=0, stunde=5, eintrag_id=fix).text
+    assert client.delete(f"/api/eintraege/{praesenz_id(client, 3)}").status_code == 404
+    client.post("/kuk/1/fix/loeschen", data={
+        "eintrag_id": praesenz_id(client, 3), "doppelstunde": "on"})
+    assert praesenzen(client) == []
+
+
+def test_praesenz_uebersicht_und_exporte(client, client27):
+    anlegen(client)
+    anlegen(client, kuerzel="BIR")
+    anlegen(client, kuerzel="CED")
+    praesenz(client, tag=0, stunde=1)
+    praesenz(client, kuk=2, tag=0, stunde=1)
+    html = client.get("/praesenz").text
+    assert html.count(">AHO</strong>") == 2 and html.count(">BIR</strong>") == 2
+    assert "Noch ohne Präsenz" in html and ">CED</a>" in html
+    assert 'class="nav-link active" href="/2026/praesenz"' in html
+    # Vakant färbt Präsenz nicht, sie ist kein Unterricht
+    vakant(client)
+    assert client.get("/kuk/1").text.count("block block-praesenz") == 3  # zwei plus die Vorlage
+    person = client.get("/export/kuk/1.csv").data.decode("utf-8-sig").splitlines()
+    assert person[1] == "Präsenz;Mo;1;jede Woche;AHO;Ahorn;Anna;;"
+    assert len(client.get("/export/uebersicht.csv").data.decode("utf-8-sig").splitlines()) == 1
+    assert excel(client, "kuk=1")["AHO Ahorn"]["B6"].value == "Präsenz"
+    assert seitenzahl(client.get("/export/auswahl.pdf?kuk=1")) == 1
+    # Präsenzplan als eigenes Blatt
+    antwort = client.get("/export/auswahl.pdf?praesenz=1")
+    assert seitenzahl(antwort) == 1 and "_Praesenz_" in antwort.headers["Content-Disposition"]
+    assert seitenzahl(client.get("/export/auswahl.pdf?uebersicht=1&fg=1&praesenz=1&kuk=1")) == 4
+    wb = excel(client, "fg=1&praesenz=1&kuk=2")
+    assert wb.sheetnames == ["Fachgruppe 1", "Präsenz", "BIR Ahorn"]
+    ws = wb["Präsenz"]
+    assert [ws.cell(z, 2).value for z in range(6, 10)] == ["AHO", "BIR", "AHO", "BIR"]
+    assert ws["B6"].fill.fgColor.rgb[2:] == "DCF0F2" and ws["B3"].value is None  # ohne Legende der Fächer
+    assert ws["A2"].value.startswith("Schuljahr 2026/27")
+    neues_jahr(client, umfang="alles")
+    assert len(praesenzen(client27)) == 4
+
+
+def test_praesenz_gehoert_zur_version(client, uhr):
+    anlegen(client)
+    praesenz(client, tag=0, stunde=1)
+    uhr(12, 7, 14, 0)
+    praesenz(client, tag=4, stunde=7, eintrag_id=praesenz_id(client, 1))
+    assert version(client) == "07.12-2"
+    client.post("/versionen/1/wiederherstellen")
+    assert praesenzen(client) == [(0, 1, "", ""), (0, 2, "", "")]
+
+
+def test_datenbank_ohne_praesenz(tmp_path):
+    optionen = {"instance_dir": tmp_path, "WTF_CSRF_ENABLED": False}
+    app = create_app(**optionen)
+    c = app.test_client()
+    anlegen(c)
+    c.post("/kuk/1/fix", data={"tag": 0, "stunde": 1})
+    with app.app_context():
+        v = versionen.aktuelle_version(2026)
+        v.eintraege = [{k: w for k, w in e.items() if k != "praesenz"} for e in v.eintraege]
+        db.session.commit()
+        db.session.execute(db.text("ALTER TABLE eintrag DROP COLUMN praesenz"))
+        db.session.commit()
+        db.engine.dispose()
+    app = create_app(**optionen)
+    c = app.test_client()
+    assert praesenzen(c) == [] and rest(c) == 1.5
+    with app.app_context():
+        assert versionen.inhalt(versionen.aktuelle_version(2026)) == versionen._schnappschuss(2026)
+    praesenz(c, tag=1, stunde=1)
+    assert len(praesenzen(c)) == 2
+    with app.app_context():
+        db.engine.dispose()

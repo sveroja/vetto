@@ -3,7 +3,8 @@
 Ein Eintrag belegt genau eine Stunde einer Person. Mit Fachgruppe ist er im
 Fachgruppenplan verplant, ohne Fachgruppe ist er eine fixe Stunde (z.B. aus
 einer anderen Abteilung). Beides zählt gegen die Wochenstunden, Stunden nur in
-Woche A oder B zählen halb.
+Woche A oder B zählen halb. Präsenz (Anwesenheit ohne Unterricht) ist ein
+Eintrag ohne Fachgruppe mit praesenz=True: Sie belegt den Termin, zählt aber nicht.
 
 Eine Doppelstunde (1/2, 3/4, 5/6, 7/8) sind zwei Einträge derselben Person in
 derselben Fachgruppe und Woche. So lässt sich jede Hälfte einzeln ändern.
@@ -87,7 +88,12 @@ class Kuk(db.Model):
 
     @property
     def verplant(self):
-        return sum(e.wert for e in self.eintraege if not e.ist_fix)
+        return sum(e.wert for e in self.eintraege if e.ist_verplant)
+
+    @property
+    def praesenz(self):
+        """Präsenzstunden, zählen nicht gegen die Wochenstunden."""
+        return sum(e.wert for e in self.eintraege if e.praesenz)
 
     @property
     def rest(self):
@@ -135,18 +141,31 @@ class Eintrag(db.Model):
     fach = db.Column(db.String(4), nullable=False, default="", server_default="")
     # Reihenfolge im Feld der Fachgruppe, bei Gleichstand nach Woche und Name
     position = db.Column(db.Integer, nullable=False, default=0, server_default="0")
+    # Anwesenheit ohne Unterricht, immer ohne Fachgruppe
+    praesenz = db.Column(db.Boolean, nullable=False, default=False, server_default="0")
 
     kuk = db.relationship("Kuk", back_populates="eintraege")
     fachgruppe = db.relationship("Fachgruppe")
 
     @property
     def ist_fix(self):
-        return self.fachgruppe_id is None
+        return self.fachgruppe_id is None and not self.praesenz
+
+    @property
+    def ist_verplant(self):
+        return self.fachgruppe_id is not None
+
+    @property
+    def art(self):
+        """Bezeichnung in Plänen, Meldungen und Exporten."""
+        if self.praesenz:
+            return "Präsenz"
+        return "fix" if self.ist_fix else self.fachgruppe.name
 
     @property
     def eigenes_fach(self):
-        """Abweichung vom Fach des Feldes, "" = keine."""
-        return "VAK" if self.kuk.vakant else self.fach
+        """Abweichung vom Fach des Feldes, "" = keine. Präsenz ist nie vakant."""
+        return "VAK" if self.kuk.vakant and not self.praesenz else self.fach
 
     @property
     def wert(self):
@@ -157,7 +176,7 @@ class Eintrag(db.Model):
     def partner(self):
         """Die andere Hälfte der Doppelstunde, falls vorhanden."""
         for e in self.kuk.am(self.tag, partner_stunde(self.stunde)):
-            if (e.fachgruppe_id, e.woche) == (self.fachgruppe_id, self.woche):
+            if (e.fachgruppe_id, e.woche, e.praesenz) == (self.fachgruppe_id, self.woche, self.praesenz):
                 return e
         return None
 

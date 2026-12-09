@@ -86,6 +86,20 @@
 .kuk-zeile { scroll-margin-top: 40vh; }
 .vakant-schalter:checked { background-color: #d6202a; border-color: #d6202a; }
 
+/* --- Präsenz --- */
+.block-praesenz { --rand: var(--bbz-teal); --flaeche: #dcf0f2; cursor: grab; }
+.block-praesenz:hover { background: #c8e6ea; }
+.praesenz-ablage { display: flex; align-items: center; gap: .75rem; padding: .4rem; border: 1px dashed var(--linie); border-radius: .375rem; }
+.praesenz-ablage .praesenz-vorlage { width: auto; min-height: 0; flex: none; margin: 0; }
+.praesenz-ablage.ziel { border-color: #dc3545; outline: 2px dashed #dc3545; }
+.plan-person td.ziel { outline: 3px solid #f08c00; outline-offset: -3px; }
+.plan-praesenz td { height: 2.3rem; padding: 2px; vertical-align: top; }
+.praesenz-chip {
+  display: inline-flex; width: auto; margin: 1px; padding: .05rem .3rem; font-size: .85rem; gap: .2rem;
+  border-color: var(--bbz-teal); background: #dcf0f2; color: #1d2b38; text-decoration: none; cursor: pointer;
+}
+.praesenz-chip .woche { align-self: center; }
+
 /* --- Plan einer Person --- */
 .plan-person td { height: 3.4rem; padding: 2px; vertical-align: top; }
 .block {
@@ -101,5 +115,6 @@
 .block-leer:hover, .block-leer:focus-visible { background: #eef5f6; color: var(--bbz-teal); }
 
 @media print {
+  .praesenz-chip { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   .block { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
 }

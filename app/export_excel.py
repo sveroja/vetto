@@ -8,8 +8,8 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from .export import FARBEN, text_person, text_uebersicht
-from .models import FAECHER, STUNDEN, TAGE, fach_von
+from .export import FARBEN, farbschluessel, text_person, text_uebersicht
+from .models import FAECHER, STUNDEN, TAGE
 
 SPALTENBREITE = 26  # Zeichen
 ZEILENHOEHE = 15  # Punkt pro Textzeile
@@ -44,11 +44,11 @@ def _blattname(wb, name):
     return kandidat
 
 
-def _blatt(wb, blattname, titel, unterzeile, eintraege, text, felder, fachgruppe=None):
+def _blatt(wb, blattname, titel, unterzeile, eintraege, text, felder, fachgruppe=None, legende=True):
     ws = wb.create_sheet(_blattname(wb, blattname))
     _schreiben(ws, 1, 1, titel, font=Font(bold=True, size=14, color=BLAU))
     _schreiben(ws, 2, 1, unterzeile, font=Font(size=9, color=GRAU))
-    for spalte, fach in enumerate((f for f in FAECHER if f), start=2):
+    for spalte, fach in enumerate((f for f in FAECHER if f and legende), start=2):
         flaeche, schrift = FARBEN[fach]
         _schreiben(ws, 3, spalte, FAECHER[fach], font=Font(size=9, color=_hex(schrift)),
                    fill=PatternFill("solid", fgColor=_hex(flaeche)),
@@ -78,7 +78,7 @@ def _blatt(wb, blattname, titel, unterzeile, eintraege, text, felder, fachgruppe
             for tag, inhalt in enumerate(spalten):
                 e = inhalt[nr] if nr < len(inhalt) else None
                 if e:
-                    fach, wert = fach_von(e, felder), text(e)
+                    fach, wert = farbschluessel(e, felder), text(e)
                     zeilen_text = max(zeilen_text, sum(
                         math.ceil(len(z) / (SPALTENBREITE - 3)) or 1 for z in wert.split("\n")
                     ))
@@ -114,6 +114,9 @@ def excel(auswahl):
     for fg in auswahl.fachgruppen:
         _blatt(wb, fg.name, fg.name, auswahl.stand, auswahl.eintraege_von_gruppe(fg),
                text_uebersicht, auswahl.felder, fachgruppe=fg.id)
+    if auswahl.praesenz:
+        _blatt(wb, "Präsenz", "Präsenz aller KuK", auswahl.stand, auswahl.praesenz_eintraege,
+               text_uebersicht, {}, legende=False)
     for k in auswahl.kuk:
         _blatt(wb, f"{k.kuerzel} {k.nachname}", f"{k.name} ({k.kuerzel})", auswahl.kuk_zeile(k),
                auswahl.eintraege_von_kuk(k),

@@ -42,7 +42,8 @@ def anlegen(jahr, vorlage, mit_plan):
         if mit_plan:
             neu.eintraege = [
                 Eintrag(fachgruppe_id=e.fachgruppe_id, tag=e.tag, stunde=e.stunde,
-                        woche=e.woche, text=e.text, fach=e.fach, position=e.position)
+                        woche=e.woche, text=e.text, fach=e.fach, position=e.position,
+                        praesenz=e.praesenz)
                 for e in k.eintraege
             ]
         db.session.add(neu)

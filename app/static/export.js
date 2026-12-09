@@ -24,6 +24,7 @@
     document.getElementById("export-uebersicht-zeile").hidden = excel;
     // Vorauswahl: PDF wie bisher ohne KuK, Excel mit allen
     uebersicht.checked = !excel;
+    form.elements.praesenz.checked = false;
     gruppe("fg").forEach((k) => { k.checked = true; });
     gruppe("kuk").forEach((k) => { k.checked = excel; });
     pruefen();

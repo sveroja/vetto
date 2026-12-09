@@ -34,6 +34,7 @@ def aktualisieren():
     eintrag_mit_position()
     schuljahr_einfuehren()
     kuk_mit_vakant()
+    eintrag_mit_praesenz()
 
 
 def _spalten(tabelle):
@@ -102,6 +103,12 @@ def kuk_mit_vakant():
     spalten = _spalten("kuk")
     if spalten is not None and "vakant" not in spalten:
         _ausfuehren("ALTER TABLE kuk ADD COLUMN vakant BOOLEAN NOT NULL DEFAULT 0")
+
+
+def eintrag_mit_praesenz():
+    spalten = _spalten("eintrag")
+    if spalten is not None and "praesenz" not in spalten:
+        _ausfuehren("ALTER TABLE eintrag ADD COLUMN praesenz BOOLEAN NOT NULL DEFAULT 0")
 
 
 def schuljahr_einfuehren():
