@@ -49,6 +49,21 @@ geöffneten: nur mit den KuK oder als vollständige Kopie. Das Schuljahr steht i
 - Die Zahl an einem Eintrag im Plan sind die Stunden der Person in dieser Fachgruppe, links stehen die freien.
 - Frei = Wochenstunden − fixe Stunden − verplante Stunden. Unter 0 ist erlaubt und wird rot.
 
+## Mehrzügigkeit
+
+Jede Fachgruppe ist in den Einstellungen ein- oder zweizügig, das gilt nur für das geöffnete Schuljahr.
+Ein neues Schuljahr übernimmt die Zügigkeit der Vorlage.
+
+- Zweizügig ist jedes Feld durch einen senkrechten Strich geteilt: links Zug a, rechts Zug b. In jedem Zug
+  können mehrere KuK stehen. Das Fach des Feldes gilt für beide Züge.
+- Beim Ziehen entscheidet die Hälfte, in der man loslässt, über den Zug.
+- Eine Person auf eine andere im anderen Zug ziehen: Beide tauschen Zug und Platz für die ganze Doppelstunde,
+  sofern sie auch in der anderen Stunde so im Feld stehen, sonst nur in dieser Stunde.
+- Zurück auf einzügig: Alle rücken in eine Spalte (erst a, dann b), die Einteilung geht verloren. Der Stand
+  davor bleibt als Version erhalten.
+- In den Exporten hat jeder Tag zwei Spalten („Mo a“, „Mo b“). In CSV und in den Plänen der Personen steht der
+  Zug hinter der Fachgruppe, z.B. „Fachgruppe 1 b“.
+
 ## Präsenz
 
 Präsenz ist Anwesenheit ohne Unterricht. Sie wird im Plan der einzelnen Person gesetzt: das Feld „Präsenz“

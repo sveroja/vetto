@@ -1086,3 +1086,149 @@ def test_datenbank_ohne_praesenz(tmp_path):
     assert len(praesenzen(c)) == 2
     with app.app_context():
         db.engine.dispose()
+
+
+def zuegigkeit(client, **zuege):
+    """zuegigkeit(client, fg1=2): Namen bleiben, nur die Zügigkeit ändert sich."""
+    daten = {f"name_{nr}": f"Fachgruppe {nr}" for nr in range(1, 5)}
+    daten.update({f"zuege_{k[2:]}": str(v) for k, v in zuege.items()})
+    return client.post("/einstellungen/fachgruppen", data=daten)
+
+
+def zuege_im_plan(client, fg=1):
+    """{(tag, stunde): [(kuerzel, zug), ...]} in der Reihenfolge im Feld"""
+    plan = client.get("/api/plan").json
+    kuerzel = {k["id"]: k["kuerzel"] for k in plan["kuk"]}
+    felder = {}
+    for e in sorted(plan["eintraege"], key=lambda e: (e["position"], e["woche"])):
+        if e["fachgruppe_id"] == fg:
+            felder.setdefault((e["tag"], e["stunde"]), []).append((kuerzel[e["kuk_id"]], e["zug"]))
+    return felder
+
+
+def eintrag_von(client, kuk, stunde):
+    return next(e["id"] for e in client.get("/api/plan").json["eintraege"]
+                if (e["kuk_id"], e["stunde"]) == (kuk, stunde))
+
+
+def test_zweizuegig_setzen_und_verschieben(client):
+    for kuerzel in ("AHO", "BIR", "CED"):
+        anlegen(client, kuerzel=kuerzel)
+    zuegigkeit(client, fg1=2)
+    assert client.get("/api/plan").json["zuege"] == {"1": 2, "2": 1, "3": 1, "4": 1}
+    html = client.get("/").text
+    assert html.count('class="zug-kopf"') == 1 and "· zweizügig" in html
+    assert 'value="2" selected' in client.get("/einstellungen").text
+    # Mehrere KuK in einem Zug
+    client.post("/api/eintraege", json={"kuk_id": 1, "fachgruppe_id": 1, "tag": 0, "stunde": 1, "zug": "a"})
+    client.post("/api/eintraege", json={"kuk_id": 2, "fachgruppe_id": 1, "tag": 0, "stunde": 1, "zug": "a"})
+    client.post("/api/eintraege", json={"kuk_id": 3, "fachgruppe_id": 1, "tag": 0, "stunde": 1, "zug": "b"})
+    assert zuege_im_plan(client)[(0, 1)] == [("AHO", "a"), ("BIR", "a"), ("CED", "b")]
+    assert zuege_im_plan(client)[(0, 2)] == [("AHO", "a"), ("BIR", "a"), ("CED", "b")]
+    # Einzügige Fachgruppen kennen nur a, unbekannte Züge gibt es nicht
+    client.post("/api/eintraege", json={"kuk_id": 1, "fachgruppe_id": 2, "tag": 1, "stunde": 1, "zug": "b"})
+    assert zuege_im_plan(client, fg=2)[(1, 1)] == [("AHO", "a")]
+    antwort = client.post("/api/eintraege", json={
+        "kuk_id": 2, "fachgruppe_id": 1, "tag": 2, "stunde": 1, "zug": "c"})
+    assert antwort.status_code == 400
+    # In den anderen Zug ziehen: ganze Doppelstunde, dort am Ende
+    client.patch(f"/api/eintraege/{eintrag_von(client, 1, 1)}", json={
+        "fachgruppe_id": 1, "tag": 0, "stunde": 1, "zug": "b", "doppelstunde": True})
+    assert zuege_im_plan(client)[(0, 2)] == [("BIR", "a"), ("CED", "b"), ("AHO", "b")]
+    assert "Fachgruppe 1 b" in client.get("/kuk/1").text
+    # Text ändern behält den Zug
+    client.patch(f"/api/eintraege/{eintrag_von(client, 1, 1)}", json={"text": "R1"})
+    assert ("AHO", "b") in zuege_im_plan(client)[(0, 1)]
+
+
+def test_tausch_zwischen_den_zuegen(client, uhr):
+    for kuerzel in ("AHO", "BIR", "CED"):
+        anlegen(client, kuerzel=kuerzel)
+    zuegigkeit(client, fg1=2)
+    for kuk, zug in ((1, "a"), (2, "a"), (3, "b")):
+        client.post("/api/eintraege", json={
+            "kuk_id": kuk, "fachgruppe_id": 1, "tag": 0, "stunde": 1, "zug": zug})
+
+    def tauschen(a, b, stunde=1):
+        return client.post(f"/api/eintraege/{eintrag_von(client, a, stunde)}/tauschen",
+                           json={"mit": eintrag_von(client, b, stunde)}).status_code
+
+    # Zwischen a und b: ganze Doppelstunde
+    uhr(12, 7, 14, 0)
+    assert tauschen(2, 3) == 200
+    erwartet = [("AHO", "a"), ("CED", "a"), ("BIR", "b")]
+    assert zuege_im_plan(client)[(0, 1)] == erwartet == zuege_im_plan(client)[(0, 2)]
+    # Im selben Zug wie bisher nur diese Stunde
+    assert tauschen(1, 3) == 200
+    assert zuege_im_plan(client)[(0, 1)] == [("CED", "a"), ("AHO", "a"), ("BIR", "b")]
+    assert zuege_im_plan(client)[(0, 2)] == erwartet
+    # Steht eine Person in der anderen Stunde nicht im Feld, nur diese Stunde
+    client.delete(f"/api/eintraege/{eintrag_von(client, 2, 2)}?doppelstunde=0")
+    assert tauschen(1, 2) == 200
+    assert zuege_im_plan(client)[(0, 1)] == [("CED", "a"), ("BIR", "a"), ("AHO", "b")]
+    assert zuege_im_plan(client)[(0, 2)] == [("AHO", "a"), ("CED", "a")]
+    # Gehört zur Version
+    client.post("/versionen/1/wiederherstellen")
+    assert zuege_im_plan(client)[(0, 1)] == [("AHO", "a"), ("BIR", "a"), ("CED", "b")]
+
+
+def test_zweizuegig_exporte(client):
+    anlegen(client)
+    anlegen(client, kuerzel="BIR")
+    zuegigkeit(client, fg1=2)
+    client.post("/api/eintraege", json={"kuk_id": 1, "fachgruppe_id": 1, "tag": 0, "stunde": 1, "zug": "a"})
+    client.post("/api/eintraege", json={"kuk_id": 2, "fachgruppe_id": 1, "tag": 0, "stunde": 1, "zug": "b"})
+    feld_setzen(client, "LF")
+    zeilen = client.get("/export/uebersicht.csv").data.decode("utf-8-sig").splitlines()
+    assert zeilen[1:3] == ["Fachgruppe 1 a;Mo;1;jede Woche;AHO;Ahorn;Anna;Lernfeld;",
+                           "Fachgruppe 1 b;Mo;1;jede Woche;BIR;Ahorn;Anna;Lernfeld;"]
+    wb = excel(client, "fg=1&fg=2&kuk=2")
+    ws = wb["Fachgruppe 1"]
+    assert [z.value for z in ws[5]][:5] == ["Std.", "Mo a", "Mo b", "Di a", "Di b"]
+    assert (ws["B6"].value, ws["C6"].value) == ("AHO", "BIR")
+    assert ws["C6"].fill.fgColor.rgb[2:] == "237A3B"  # Fach des Feldes auch in b
+    assert [z.value for z in wb["Fachgruppe 2"][5]] == ["Std.", "Mo", "Di", "Mi", "Do", "Fr"]
+    assert wb["BIR Ahorn"]["B6"].value == "Fachgruppe 1 b\nLernfeld"
+    assert seitenzahl(client.get("/export/auswahl.pdf?uebersicht=1&fg=1&kuk=1")) == 3
+
+
+def test_zurueck_auf_einzuegig(client, client27, uhr):
+    for kuerzel in ("AHO", "BIR", "CED"):
+        anlegen(client, kuerzel=kuerzel)
+    zuegigkeit(client, fg1=2)
+    for kuk, zug in ((3, "b"), (1, "a"), (2, "b")):
+        client.post("/api/eintraege", json={
+            "kuk_id": kuk, "fachgruppe_id": 1, "tag": 0, "stunde": 1, "zug": zug})
+    # Ein neues Schuljahr übernimmt die Zügigkeit, auch ohne Plan
+    neues_jahr(client)
+    assert client27.get("/api/plan").json["zuege"]["1"] == 2
+    uhr(12, 7, 14, 0)
+    zuegigkeit(client, fg1=1)
+    assert zuege_im_plan(client)[(0, 1)] == [("AHO", "a"), ("CED", "a"), ("BIR", "a")]
+    assert version(client) == "07.12-2"
+    # Das andere Schuljahr bleibt, wie es war
+    assert client27.get("/api/plan").json["zuege"]["1"] == 2
+    assert zuegigkeit(client, fg1=3).status_code == 302
+    assert "ein- oder zweizügig" in client.get("/einstellungen").text
+
+
+def test_datenbank_ohne_zug(tmp_path):
+    optionen = {"instance_dir": tmp_path, "WTF_CSRF_ENABLED": False}
+    app = create_app(**optionen)
+    c = app.test_client()
+    anlegen(c)
+    setzen(c)
+    with app.app_context():
+        v = versionen.aktuelle_version(2026)
+        v.eintraege = [{k: w for k, w in e.items() if k != "zug"} for e in v.eintraege]
+        db.session.commit()
+        db.session.execute(db.text("ALTER TABLE eintrag DROP COLUMN zug"))
+        db.session.execute(db.text("DROP TABLE zuegigkeit"))
+        db.session.commit()
+        db.engine.dispose()
+    app = create_app(**optionen)
+    c = app.test_client()
+    assert zuege_im_plan(c)[(0, 1)] == [("AHO", "a")]
+    with app.app_context():
+        assert versionen.inhalt(versionen.aktuelle_version(2026)) == versionen._schnappschuss(2026)
+        db.engine.dispose()

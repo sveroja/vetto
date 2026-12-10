@@ -10,9 +10,9 @@ from werkzeug.utils import secure_filename
 from . import export, export_excel, schuljahre, versionen
 from .extensions import db
 from .models import (
-    FAECHER, STUNDEN, TAGE, WOCHEN, Eintrag, Fachgruppe, Feld, Kuk, Schuljahr,
-    Version, alle_fachgruppen, alle_felder, alle_kuk, fach_text, fach_von,
-    jahr_name, partner_stunde,
+    FAECHER, STUNDEN, TAGE, WOCHEN, ZUEGE, Eintrag, Fachgruppe, Feld, Kuk, Schuljahr,
+    Version, Zuegigkeit, alle_fachgruppen, alle_felder, alle_kuk, alle_zuege, fach_text,
+    fach_von, jahr_name, partner_stunde, zuege_von,
 )
 
 # Das Schuljahr steht in jeder Adresse (/2026/...). So kann man zwei Jahre in zwei
@@ -104,6 +104,14 @@ def _fach(daten):
     return fach
 
 
+def _zug(daten, fachgruppe):
+    """Zug aus der Eingabe. Einzügige Fachgruppen haben nur Zug a."""
+    zug = daten.get("zug") or "a"
+    if zug not in ZUEGE:
+        raise Eingabefehler("Diesen Zug gibt es nicht.")
+    return zug if zuege_von(g.jahr, fachgruppe.id) == 2 else "a"
+
+
 def _im_feld(fachgruppe, tag, stunde):
     """Einträge eines Feldes in der angezeigten Reihenfolge (wie in uebersicht.js)."""
     return sorted(
@@ -148,7 +156,8 @@ def _termin_pruefen(kuk, tag, stunde, woche, ausser=()):
         )
 
 
-def _eintragen(kuk, fachgruppe, tag, stunde, woche, text="", doppelstunde=True, praesenz=False):
+def _eintragen(kuk, fachgruppe, tag, stunde, woche, text="", doppelstunde=True, praesenz=False,
+               zug="a"):
     """Neuer Einsatz. Ist die andere Hälfte der Doppelstunde belegt, nur die eine."""
     _termin_pruefen(kuk, tag, stunde, woche)
     stunden = [stunde]
@@ -156,7 +165,7 @@ def _eintragen(kuk, fachgruppe, tag, stunde, woche, text="", doppelstunde=True, 
         stunden.append(partner_stunde(stunde))
     for s in stunden:
         kuk.eintraege.append(Eintrag(
-            fachgruppe=fachgruppe, tag=tag, stunde=s, woche=woche, text=text, praesenz=praesenz,
+            fachgruppe=fachgruppe, tag=tag, stunde=s, woche=woche, text=text, praesenz=praesenz, zug=zug,
             position=_letzte_position(fachgruppe, tag, s),
         ))
 
@@ -206,7 +215,7 @@ def _plan(version=None):
         eintraege = [
             {"id": e.id, "kuk_id": k.id, "fachgruppe_id": e.fachgruppe_id,
              "tag": e.tag, "stunde": e.stunde, "woche": e.woche, "text": e.text,
-             "fach": e.fach, "position": e.position, "praesenz": e.praesenz}
+             "fach": e.fach, "position": e.position, "praesenz": e.praesenz, "zug": e.zug}
             for k in kuk for e in k.eintraege
         ]
     felder = version.felder if version else [
@@ -227,6 +236,7 @@ def _plan(version=None):
         ],
         "eintraege": eintraege,
         "felder": felder,
+        "zuege": alle_zuege(g.jahr),
         "stand": _stand(),
     }
 
@@ -250,7 +260,7 @@ def altes_lesezeichen(kuk_id):
 def uebersicht():
     return render_template(
         "uebersicht.html", fachgruppen=alle_fachgruppen(), plan=_plan(),
-        tage=TAGE, stunden=STUNDEN, max_text=MAX_TEXT, version=None,
+        tage=TAGE, stunden=STUNDEN, max_text=MAX_TEXT, version=None, zuege=alle_zuege(g.jahr),
     )
 
 
@@ -300,7 +310,7 @@ def _kuk_zeile(kuk):
 def _verplante_eintraege():
     return sorted(
         (e for k in alle_kuk(g.jahr) for e in k.eintraege if e.ist_verplant),
-        key=lambda e: (e.fachgruppe_id, e.tag, e.stunde, e.position, e.woche),
+        key=lambda e: (e.fachgruppe_id, e.tag, e.stunde, e.zug_name, e.position, e.woche),
     )
 
 
@@ -339,7 +349,7 @@ def export_auswahl(endung):
         kuk=[k for k in alle_kuk(g.jahr) if str(k.id) in kuk_ids],
         alle_fachgruppen=fachgruppen, eintraege=_verplante_eintraege(),
         felder=alle_felder(g.jahr), stand=_standzeile(), kuk_zeile=_kuk_zeile,
-        praesenz="praesenz" in request.args, praesenz_eintraege=_praesenz_eintraege(),
+        zuege=alle_zuege(g.jahr), praesenz="praesenz" in request.args, praesenz_eintraege=_praesenz_eintraege(),
     )
     blaetter = auswahl.fachgruppen + auswahl.kuk + (["Präsenz"] if auswahl.praesenz else [])
     if not (blaetter or auswahl.uebersicht):
@@ -383,7 +393,7 @@ def version_ansehen(version_id):
     return render_template(
         "uebersicht.html", fachgruppen=alle_fachgruppen(), plan=_plan(version),
         tage=TAGE, stunden=STUNDEN, max_text=MAX_TEXT, version=version,
-        version_zeit=_zeitpunkt(version.zuletzt),
+        version_zeit=_zeitpunkt(version.zuletzt), zuege=alle_zuege(g.jahr),
         fehlend=len(version.eintraege) - len(versionen.wiederherstellbar(version)),
     )
 
@@ -452,7 +462,7 @@ def api_anlegen():
         raise Eingabefehler("Diese Person gibt es nicht mehr.", 404)
     fg = _fachgruppe(daten)
     tag, stunde = _termin(daten)
-    _eintragen(kuk, fg, tag, stunde, kuk.freie_woche(tag, stunde) or "")
+    _eintragen(kuk, fg, tag, stunde, kuk.freie_woche(tag, stunde) or "", zug=_zug(daten, fg))
     _speichern()
     return jsonify(_plan()), 201
 
@@ -467,21 +477,23 @@ def api_aendern(eintrag_id):
     woche = _woche(daten) if "woche" in daten else e.woche
     text = _text(daten) if "text" in daten else None
     fach = _fach(daten) if "fach" in daten else None
-    fg, tag, ziele = e.fachgruppe, e.tag, [b.stunde for b in betroffen]
+    fg, tag, ziele, zug = e.fachgruppe, e.tag, [b.stunde for b in betroffen], None
     if "tag" in daten:
         fg = _fachgruppe(daten)
         tag, stunde = _termin(daten)
         ziele = _zielstunden(betroffen, stunde)
+        zug = _zug(daten, fg)
     for stunde in ziele:
         _termin_pruefen(e.kuk, tag, stunde, woche, ausser=betroffen)
+    # Wer in ein anderes Feld oder in den anderen Zug kommt, steht dort am Ende.
     positionen = [
-        b.position if (b.fachgruppe, b.tag, b.stunde) == (fg, tag, stunde)
+        b.position if (b.fachgruppe, b.tag, b.stunde, b.zug) == (fg, tag, stunde, zug or b.zug)
         else _letzte_position(fg, tag, stunde)
         for b, stunde in zip(betroffen, ziele)
     ]
     for b, stunde, position in zip(betroffen, ziele, positionen):
         b.fachgruppe, b.tag, b.stunde, b.woche = fg, tag, stunde, woche
-        b.position = position
+        b.position, b.zug = position, zug or b.zug
         if text is not None:
             b.text = text
         if fach is not None:
@@ -490,18 +502,32 @@ def api_aendern(eintrag_id):
     return jsonify(_plan())
 
 
-@bp.post("/api/eintraege/<int:eintrag_id>/tauschen")
-def api_tauschen(eintrag_id):
-    """Zwei Einträge desselben Feldes tauschen die Plätze, nur in dieser einen Stunde."""
-    a = _geplanter_eintrag(eintrag_id)
-    b = _geplanter_eintrag(_ganzzahl(_json().get("mit")))
+def _plaetze_tauschen(a, b):
+    """a und b tauschen Platz und Zug im Feld von a."""
     reihe = _im_feld(a.fachgruppe, a.tag, a.stunde)
-    if b not in reihe:
-        raise Eingabefehler("Die beiden stehen nicht mehr im selben Feld.", 409)
     i, j = reihe.index(a), reihe.index(b)
     reihe[i], reihe[j] = b, a
     for nr, e in enumerate(reihe):
         e.position = nr
+    a.zug, b.zug = b.zug, a.zug
+
+
+@bp.post("/api/eintraege/<int:eintrag_id>/tauschen")
+def api_tauschen(eintrag_id):
+    """Zwei Einträge desselben Feldes tauschen die Plätze. Im selben Zug gilt das nur
+    für diese eine Stunde. Zwischen den Zügen tauschen sie den Zug für die ganze
+    Doppelstunde, wenn beide auch in der anderen Stunde so im Feld stehen."""
+    a = _geplanter_eintrag(eintrag_id)
+    b = _geplanter_eintrag(_ganzzahl(_json().get("mit")))
+    if b not in _im_feld(a.fachgruppe, a.tag, a.stunde):
+        raise Eingabefehler("Die beiden stehen nicht mehr im selben Feld.", 409)
+    paare = [(a, b)]
+    if a.zug_name and b.zug_name and a.zug != b.zug:
+        pa, pb = a.partner, b.partner
+        if pa and pb and (pa.zug, pb.zug) == (a.zug, b.zug):
+            paare.append((pa, pb))
+    for x, y in paare:
+        _plaetze_tauschen(x, y)
     _speichern()
     return jsonify(_plan())
 
@@ -627,6 +653,7 @@ def _kuk_aus_formular(kuk):
 def _einstellungen(**eingabe):
     return render_template(
         "einstellungen.html", kuk_liste=alle_kuk(g.jahr), fachgruppen=alle_fachgruppen(),
+        zuege=alle_zuege(g.jahr),
         moegliche_jahre=schuljahre.moegliche_jahre(), **eingabe,
     )
 
@@ -717,13 +744,36 @@ def jetzt_sichern():
     return redirect(url_for("main.einstellungen"))
 
 
+def _einzuegig_machen(fachgruppe):
+    """Alle rücken in Zug a, erst die bisherigen aus a, dann die aus b."""
+    felder = {}
+    for k in alle_kuk(g.jahr):
+        for e in k.eintraege:
+            if e.fachgruppe_id == fachgruppe.id:
+                felder.setdefault((e.tag, e.stunde), []).append(e)
+    for reihe in felder.values():
+        reihe.sort(key=lambda e: (e.zug, e.position, e.woche))
+        for nr, e in enumerate(reihe):
+            e.position, e.zug = nr, "a"
+
+
 @bp.post("/einstellungen/fachgruppen")
 def fachgruppen_speichern():
+    """Namen für alle Schuljahre, Zügigkeit nur für das geöffnete."""
     for fg in alle_fachgruppen():
         name = request.form.get(f"name_{fg.id}", "").strip()
         if not name or len(name) > 60:
             raise Eingabefehler("Jede Fachgruppe braucht einen Namen (max. 60 Zeichen).")
         fg.name = name
-    db.session.commit()
+        zuege = request.form.get(f"zuege_{fg.id}", str(zuege_von(g.jahr, fg.id)))
+        if zuege not in ("1", "2"):
+            raise Eingabefehler("Eine Fachgruppe ist ein- oder zweizügig.")
+        zeile = db.session.get(Zuegigkeit, (g.jahr, fg.id))
+        if zuege == "2" and not zeile:
+            db.session.add(Zuegigkeit(schuljahr=g.jahr, fachgruppe_id=fg.id, zuege=2))
+        elif zuege == "1" and zeile:
+            db.session.delete(zeile)
+            _einzuegig_machen(fg)
+    _speichern()
     flash("Fachgruppen wurden gespeichert.", "success")
     return redirect(url_for("main.einstellungen"))

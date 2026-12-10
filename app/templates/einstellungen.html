@@ -14,12 +14,20 @@
     </div></div>
     <div class="card mb-4"><div class="card-body">
       <h2 class="card-title h5">Fachgruppen</h2>
-      <p class="small text-muted mb-2">Die Namen gelten für alle Schuljahre.</p>
-      <form method="post" action="{{ url_for('main.fachgruppen_speichern') }}">
+      <p class="small text-muted mb-2">Die Namen gelten für alle Schuljahre, die Zügigkeit nur für {{ jahr|jahr_name }}.
+        Zweizügig ist jedes Feld geteilt: links Zug a, rechts Zug b.</p>
+      <form method="post" action="{{ url_for('main.fachgruppen_speichern') }}" id="fachgruppen-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         {% for fg in fachgruppen %}
-        <input class="form-control mb-2" name="name_{{ fg.id }}" maxlength="60" required
-               value="{{ fg.name }}" aria-label="Name der Fachgruppe {{ loop.index }}">
+        <div class="input-group mb-2">
+          <input class="form-control" name="name_{{ fg.id }}" maxlength="60" required
+                 value="{{ fg.name }}" aria-label="Name der Fachgruppe {{ loop.index }}">
+          <select class="form-select flex-grow-0 w-auto" name="zuege_{{ fg.id }}" data-vorher="{{ zuege[fg.id] }}"
+                  aria-label="Zügigkeit der Fachgruppe {{ loop.index }}">
+            <option value="1" {{ 'selected' if zuege[fg.id] == 1 }}>einzügig</option>
+            <option value="2" {{ 'selected' if zuege[fg.id] == 2 }}>zweizügig (a, b)</option>
+          </select>
+        </div>
         {% endfor %}
         <button class="btn btn-primary" type="submit">Speichern</button>
       </form>
@@ -120,4 +128,15 @@
     </div></div>
   </div>
 </div>
+{% endblock %}
+{% block scripts %}
+<script>
+  // Zurück auf einzügig: alle rücken in eine Spalte, die Einteilung in a und b geht verloren.
+  document.getElementById("fachgruppen-form").addEventListener("submit", (ev) => {
+    const zurueck = [...ev.target.querySelectorAll("select[data-vorher='2']")].filter((s) => s.value === "1");
+    if (zurueck.length && !confirm("Einzügig: Alle KuK dieser Fachgruppe rücken in eine Spalte, die Einteilung in a und b geht verloren. Der bisherige Stand bleibt als Version erhalten. Fortfahren?")) {
+      ev.preventDefault();
+    }
+  });
+</script>
 {% endblock %}

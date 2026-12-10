@@ -55,7 +55,7 @@
           </button>
           {% else %}
           {% set fach = fach_von(e, felder) %}
-          <div class="block fach-{{ fach or 'ohne' }}"><strong>{{ e.fachgruppe.name }}</strong>{% if e.woche %} <em>{{ wochen[e.woche] }}</em>{% endif %}{% if fach or e.text %}<br>{{ [fach_text(e, felder), e.text]|select|join(" · ") }}{% endif %}</div>
+          <div class="block fach-{{ fach or 'ohne' }}"><strong>{{ e.art }}</strong>{% if e.woche %} <em>{{ wochen[e.woche] }}</em>{% endif %}{% if fach or e.text %}<br>{{ [fach_text(e, felder), e.text]|select|join(" · ") }}{% endif %}</div>
           {% endif %}
           {% endfor %}
           {% set frei = kuk.freie_woche(tag, s) %}

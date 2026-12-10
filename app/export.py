@@ -2,7 +2,7 @@
 import csv
 import io
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -15,7 +15,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import KeepInFrame, Paragraph, Spacer, Table
 
-from .models import FAECHER, STUNDEN, TAGE, WOCHEN, fach_text, fach_von
+from .models import FAECHER, STUNDEN, TAGE, WOCHEN, ZUEGE, fach_text, fach_von
 
 # Eigene Schrift: Die PDF-Standardschriften können z.B. kein ł, ş oder ı.
 SCHRIFT, FETT = "DejaVu", "DejaVu-Bold"
@@ -54,6 +54,7 @@ class Auswahl:
     kuk_zeile: Callable  # Unterzeile für eine Person
     praesenz: bool = False  # Blatt mit der Präsenz aller KuK
     praesenz_eintraege: list = ()
+    zuege: dict = field(default_factory=dict)  # {fachgruppe_id: 1 oder 2}
 
     def eintraege_von_gruppe(self, fg):
         return [e for e in self.eintraege if e.fachgruppe_id == fg.id]
@@ -65,6 +66,17 @@ class Auswahl:
 def text_uebersicht(e):
     woche = f" ({e.woche})" if e.woche else ""
     return f"{e.kuk.kuerzel}{woche} {e.text}".strip()
+
+
+def spalten(zuege=1):
+    """Spalten eines Plans: (Tag, Zug, Überschrift). Zweizügig hat jeder Tag a und b."""
+    if zuege == 2:
+        return [(tag, zug, f"{name} {zug}") for tag, name in enumerate(TAGE) for zug in ZUEGE]
+    return [(tag, None, name) for tag, name in enumerate(TAGE)]
+
+
+def in_spalte(e, tag, zug, stunde):
+    return (e.tag, e.stunde) == (tag, stunde) and zug in (None, e.zug)
 
 
 def farbschluessel(e, felder):
@@ -146,17 +158,19 @@ def _kaertchen(inhalt, breite, groesse, farben):
     )
 
 
-def _raster(eintraege, beschriftung, farben, breite, hoehe, groesse, hintergrund=()):
-    """Tabelle Mo-Fr, 1.-8. Stunde. hintergrund: (tag, stunde, fach) je gefärbtem Feld."""
+def _raster(eintraege, beschriftung, farben, breite, hoehe, groesse, hintergrund=(), zuege=1):
+    """Tabelle Mo-Fr, 1.-8. Stunde, zweizügig mit a und b je Tag.
+    hintergrund: (tag, stunde, fach) je gefärbtem Feld."""
     links = 7 * mm
-    spalte = (breite - links) / len(TAGE)
+    plan = spalten(zuege)
+    spalte = (breite - links) / len(plan)
     kopf = _stil(groesse, alignment=1, textColor=GRAU)
-    zeilen = [[""] + [Paragraph(f"<b>{t}</b>", kopf) for t in TAGE]]
+    zeilen = [[""] + [Paragraph(f"<b>{escape(t)}</b>", kopf) for _, _, t in plan]]
     for stunde in STUNDEN:
         zeilen.append([Paragraph(f"<b>{stunde}</b>", kopf)] + [
             [_kaertchen(beschriftung(e), spalte - 4, groesse, farben(e))
-             for e in eintraege if (e.tag, e.stunde) == (tag, stunde)]
-            for tag in range(len(TAGE))
+             for e in eintraege if in_spalte(e, tag, zug, stunde)]
+            for tag, zug, _ in plan
         ])
     kopfhoehe = groesse * 1.25 + 4
     mindesthoehe = (hoehe - kopfhoehe) / len(STUNDEN) - 4  # ohne Innenabstand
@@ -164,12 +178,17 @@ def _raster(eintraege, beschriftung, farben, breite, hoehe, groesse, hintergrund
     for zeile in zeilen[1:]:
         zeile.append(Spacer(0, mindesthoehe))
     return Table(
-        zeilen, colWidths=[links] + [spalte] * len(TAGE) + [0],
+        zeilen, colWidths=[links] + [spalte] * len(plan) + [0],
         style=[
-            ("BACKGROUND", (tag + 1, stunde), (tag + 1, stunde), FARBEN[fach][0])
+            ("BACKGROUND", (tag * zuege + 1, stunde), ((tag + 1) * zuege, stunde), FARBEN[fach][0])
             for tag, stunde, fach in hintergrund
         ] + [
             ("GRID", (1, 1), (-2, -1), 0.5, LINIE),
+        ] + [
+            # Zwischen den Tagen kräftiger, damit a und b als ein Feld erkennbar bleiben
+            ("LINEAFTER", (tag * zuege, 1), (tag * zuege, -1), 1.2, GRAU)
+            for tag in range(1, len(TAGE)) if zuege == 2
+        ] + [
             ("VALIGN", (0, 0), (-1, -1), "TOP"), ("VALIGN", (0, 0), (0, -1), "MIDDLE"),
             ("LEFTPADDING", (0, 0), (-1, -1), 1), ("RIGHTPADDING", (0, 0), (-1, -1), 1),
             ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
@@ -218,7 +237,7 @@ def _gruppen_raster(fg, auswahl, breite, hoehe, groesse):
         auswahl.eintraege_von_gruppe(fg),
         lambda e: _markup(text_uebersicht(e), e.kuk.kuerzel),
         lambda e: FARBEN[e.eigenes_fach] if e.eigenes_fach else (white, HexColor("#1d2b38")),
-        breite, hoehe, groesse, hintergrund,
+        breite, hoehe, groesse, hintergrund, auswahl.zuege.get(fg.id, 1),
     )
 
 

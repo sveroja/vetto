@@ -10,7 +10,8 @@ from .models import Eintrag, Feld, Kuk, Version
 
 PAUSE = timedelta(minutes=30)
 EINTRAG_SPALTEN = (
-    "kuk_id", "fachgruppe_id", "tag", "stunde", "woche", "text", "fach", "position", "praesenz",
+    "kuk_id", "fachgruppe_id", "tag", "stunde", "woche", "text", "fach", "position",
+    "praesenz", "zug",
 )
 FELD_SPALTEN = ("fachgruppe_id", "tag", "stunde", "fach")
 
@@ -45,8 +46,8 @@ def _schnappschuss(jahr):
 
 
 def inhalt(version):
-    """(Einträge, Felder). In älteren Versionen fehlen Fach, Position oder Präsenz am Eintrag."""
-    alt = {"fach": "", "position": 0, "praesenz": False}
+    """(Einträge, Felder). In älteren Versionen fehlen manche Spalten am Eintrag."""
+    alt = {"fach": "", "position": 0, "praesenz": False, "zug": "a"}
     return [{**alt, **e} for e in version.eintraege], version.felder
 
 

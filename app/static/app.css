@@ -41,6 +41,16 @@
 .zelle { height: 2.3rem; padding: 2px; vertical-align: top; background: var(--flaeche, transparent); cursor: pointer; }
 .zelle:hover { box-shadow: inset 0 0 0 2px rgba(24, 130, 145, .35); }
 .nur-lesen .zelle { cursor: default; box-shadow: none; }
+/* Zweizügig: links Zug a, rechts Zug b, getrennt durch einen senkrechten Strich */
+.zelle.zweizuegig {
+  background-image: linear-gradient(to right, transparent calc(50% - .5px), #8595a5 calc(50% - .5px),
+    #8595a5 calc(50% + .5px), transparent calc(50% + .5px));
+}
+.zuege { display: flex; min-height: calc(2.3rem - 6px); }
+.zug-haelfte { flex: 1 1 0; min-width: 0; }
+.zug-haelfte.ziel { outline: 3px solid #f08c00; outline-offset: -1px; }
+.zug-kopf th { padding-top: 0; font-size: .7rem; font-weight: 400; }
+.zug-kopf th span { display: inline-block; width: 50%; }
 .zelle.belegt { background: repeating-linear-gradient(45deg, #f6d5d5 0 5px, #fdf1f1 5px 10px); }
 .zelle.ziel { outline: 3px solid #f08c00; outline-offset: -3px; }
 .zelle .chip.ziel { outline: 3px solid #f08c00; outline-offset: 0; }

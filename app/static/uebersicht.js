@@ -60,6 +60,11 @@ function fachText(e, kuk) {
 
 const andereHaelfte = (feld) => ({ ...feld, stunde: partnerStunde(feld.stunde) });
 
+const ZUEGE = ["a", "b"];
+const zweizuegig = (fachgruppeId) => plan.zuege[fachgruppeId] === 2;
+// Zug unter dem Mauszeiger: linke Hälfte a, rechte b, einzügig immer a
+const zugVon = (ev) => ev.target.closest?.(".zug-haelfte")?.dataset.zug ?? "a";
+
 const feldVon = (z) => ({
   fachgruppe_id: +z.dataset.fachgruppe, tag: +z.dataset.tag, stunde: +z.dataset.stunde,
 });
@@ -112,18 +117,20 @@ function zeichnen() {
   for (const z of zellen) {
     const feld = feldVon(z);
     const fach = fachVon(feld);
-    z.className = fach ? `zelle fach-${fach}` : "zelle";
+    const geteilt = zweizuegig(feld.fachgruppe_id);
+    z.className = (fach ? `zelle fach-${fach}` : "zelle") + (geteilt ? " zweizuegig" : "");
     const hier = plan.eintraege.filter((e) => e.fachgruppe_id === feld.fachgruppe_id &&
       e.tag === feld.tag && e.stunde === feld.stunde)
       .sort((a, b) => a.position - b.position || a.woche.localeCompare(b.woche));
-    z.replaceChildren(...hier.map((e) => {
+    const chips = hier.map((e) => {
       const k = kukNachId.get(e.kuk_id);
       // div statt button: Firefox kann Buttons nicht ziehen.
       const eigenes = eigenesFach(e, k);
       const chip = el("div", eigenes ? `chip eigenes-fach fach-${eigenes}` : "chip");
       const anzahl = zahl(inGruppe.get(`${k.id}-${e.fachgruppe_id}`));
       const fachInfo = fachText(e, k);
-      chip.title = `${k.name}${fachInfo ? ", " + fachInfo : ""}${e.text ? " – " + e.text : ""}${e.woche ? ", Woche " + e.woche : ""} (${anzahl} Std. in dieser Fachgruppe, ${zahl(k.rest)} frei)`;
+      chip.title = `${k.name}${geteilt ? ", Zug " + e.zug : ""}${fachInfo ? ", " + fachInfo : ""}${e.text ? " – " + e.text : ""}${e.woche ? ", Woche " + e.woche : ""} (${anzahl} Std. in dieser Fachgruppe, ${zahl(k.rest)} frei)`;
+      chip.dataset.zug = e.zug;
       chip.append(el("strong", "", k.kuerzel));
       if (e.woche) chip.append(el("span", "woche", e.woche));
       if (e.text) chip.append(el("span", "chip-name", e.text));
@@ -145,7 +152,21 @@ function zeichnen() {
       ablageziel(chip, () => gezogen.zelle === z && gezogen.eintrag_id !== e.id, () => [chip],
         ({ eintrag_id }) => aendern("POST", `${API}/eintraege/${eintrag_id}/tauschen`, { mit: e.id }));
       return chip;
-    }));
+    });
+    if (!geteilt) {
+      z.replaceChildren(...chips);
+      continue;
+    }
+    // Zweizügig: links Zug a, rechts Zug b
+    const haelften = ZUEGE.map((zug) => {
+      const haelfte = el("div", "zug-haelfte");
+      haelfte.dataset.zug = zug;
+      haelfte.append(...chips.filter((c) => c.dataset.zug === zug));
+      return haelfte;
+    });
+    const zuege = el("div", "zuege");
+    zuege.append(...haelften);
+    z.replaceChildren(zuege);
   }
 }
 
@@ -221,11 +242,13 @@ function zielMarkieren(elemente) {
 
 // Felder, die beim Loslassen belegt werden: Doppelstunde, außer beim
 // Verschieben einer einzelnen Stunde oder wenn die andere Hälfte belegt ist.
-function zielfelder(z) {
+// Zweizügig nur die Hälfte des Zuges.
+function zielfelder(z, zug) {
   const partner = zellen.find((p) => p.dataset.fachgruppe === z.dataset.fachgruppe &&
     p.dataset.tag === z.dataset.tag && +p.dataset.stunde === partnerStunde(+z.dataset.stunde));
   const einzeln = gezogen.eintrag_id && !gezogen.partner_id;
-  return einzeln || partner.classList.contains("belegt") ? [z] : [z, partner];
+  const felder = einzeln || partner.classList.contains("belegt") ? [z] : [z, partner];
+  return felder.map((f) => f.querySelector(`.zug-haelfte[data-zug="${zug}"]`) ?? f);
 }
 
 function ablageziel(element, erlaubt, markieren, ablegen) {
@@ -234,7 +257,7 @@ function ablageziel(element, erlaubt, markieren, ablegen) {
     ev.preventDefault();
     ev.stopPropagation(); // Chips liegen in Zellen, es gilt das innere Ziel
     ev.dataTransfer.dropEffect = gezogen.eintrag_id ? "move" : "copy";
-    zielMarkieren(markieren());
+    zielMarkieren(markieren(ev));
   });
   element.addEventListener("dragleave", (ev) => {
     if (!element.contains(ev.relatedTarget)) zielMarkieren([]);
@@ -246,14 +269,14 @@ function ablageziel(element, erlaubt, markieren, ablegen) {
     const daten = gezogen;
     // Schon hier aufräumen: Wird der Chip neu gezeichnet, kommt kein dragend mehr.
     ziehenBeenden();
-    ablegen(daten);
+    ablegen(daten, ev);
   });
 }
 
 for (const z of zellen) {
   // Belegte Termine lehnt der Server ab und nennt dabei den Grund.
-  ablageziel(z, () => true, () => zielfelder(z), ({ kuk_id, eintrag_id }) => {
-    const ziel = feldVon(z);
+  ablageziel(z, () => true, (ev) => zielfelder(z, zugVon(ev)), ({ kuk_id, eintrag_id }, ev) => {
+    const ziel = { ...feldVon(z), zug: zugVon(ev) };
     if (eintrag_id) aendern("PATCH", `${API}/eintraege/${eintrag_id}`, { ...ziel, doppelstunde: true });
     else aendern("POST", `${API}/eintraege`, { kuk_id, ...ziel });
   });

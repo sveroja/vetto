@@ -13,6 +13,10 @@ Das Fach eines Feldes im Plan der Fachgruppe gilt für alle darin, die kein
 eigenes Fach haben (siehe fach_von). "Vakant" (Krankheit, Vertretung) wird wie ein
 Fach gesetzt oder gilt über Kuk.vakant für alle Stunden einer Person.
 
+Eine Fachgruppe ist pro Schuljahr ein- oder zweizügig (Zuegigkeit). Zweizügig ist
+jedes Feld in Zug a (links) und b (rechts) geteilt, das Fach gilt für beide.
+Jeder Eintrag merkt sich seinen Zug, in einzügigen Fachgruppen zählt er nicht.
+
 Schuljahre werden durch das Jahr bezeichnet, in dem sie beginnen: 2026 = 2026/27.
 KuK gibt es pro Schuljahr, Einträge gehören über die KuK zum Schuljahr.
 """
@@ -26,6 +30,7 @@ TAGE = ["Mo", "Di", "Mi", "Do", "Fr"]
 STUNDEN = list(range(1, 9))
 WOCHEN = {"": "jede Woche", "A": "Woche A", "B": "Woche B"}
 # Schlüssel stehen in der Datenbank und als Klasse fach-... in app.css
+ZUEGE = ("a", "b")
 FAECHER = {
     "": "ohne Angabe", "LF": "Lernfeld", "KOM": "Kommunikation",
     "EN": "Englisch", "WIPO": "WiPo", "VAK": "Vakant",
@@ -141,6 +146,7 @@ class Eintrag(db.Model):
     fach = db.Column(db.String(4), nullable=False, default="", server_default="")
     # Reihenfolge im Feld der Fachgruppe, bei Gleichstand nach Woche und Name
     position = db.Column(db.Integer, nullable=False, default=0, server_default="0")
+    zug = db.Column(db.String(1), nullable=False, default="a", server_default="a")  # "a" oder "b"
     # Anwesenheit ohne Unterricht, immer ohne Fachgruppe
     praesenz = db.Column(db.Boolean, nullable=False, default=False, server_default="0")
 
@@ -160,7 +166,16 @@ class Eintrag(db.Model):
         """Bezeichnung in Plänen, Meldungen und Exporten."""
         if self.praesenz:
             return "Präsenz"
-        return "fix" if self.ist_fix else self.fachgruppe.name
+        if self.ist_fix:
+            return "fix"
+        return f"{self.fachgruppe.name} {self.zug_name}".strip()
+
+    @property
+    def zug_name(self):
+        """Zug in zweizügigen Fachgruppen, sonst ""."""
+        if self.ist_verplant and zuege_von(self.kuk.schuljahr, self.fachgruppe_id) == 2:
+            return self.zug
+        return ""
 
     @property
     def eigenes_fach(self):
@@ -189,6 +204,28 @@ class Feld(db.Model):
     tag = db.Column(db.Integer, primary_key=True, autoincrement=False)
     stunde = db.Column(db.Integer, primary_key=True, autoincrement=False)
     fach = db.Column(db.String(4), nullable=False)
+
+
+class Zuegigkeit(db.Model):
+    """Zweizügige Fachgruppen eines Schuljahres. Ohne Zeile ist eine Fachgruppe einzügig."""
+
+    schuljahr = db.Column(db.ForeignKey("schuljahr.beginn"), primary_key=True)
+    fachgruppe_id = db.Column(db.ForeignKey("fachgruppe.id"), primary_key=True)
+    zuege = db.Column(db.Integer, nullable=False)  # 1 oder 2
+
+
+def zuege_von(jahr, fachgruppe_id):
+    z = db.session.get(Zuegigkeit, (jahr, fachgruppe_id))
+    return z.zuege if z else 1
+
+
+def alle_zuege(jahr):
+    """{fachgruppe_id: 1 oder 2} für alle Fachgruppen"""
+    zweizuegig = {
+        z.fachgruppe_id: z.zuege
+        for z in db.session.scalars(db.select(Zuegigkeit).where(Zuegigkeit.schuljahr == jahr))
+    }
+    return {fg.id: zweizuegig.get(fg.id, 1) for fg in alle_fachgruppen()}
 
 
 class Version(db.Model):

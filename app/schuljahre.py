@@ -5,7 +5,9 @@ Versionen. Nur die Namen der Fachgruppen gelten für alle.
 """
 from . import models, versionen
 from .extensions import db
-from .models import Eintrag, Feld, Kuk, Schuljahr, Version, alle_felder, alle_kuk, jahr_name
+from .models import (
+    Eintrag, Feld, Kuk, Schuljahr, Version, Zuegigkeit, alle_felder, alle_kuk, jahr_name,
+)
 
 
 def alle_jahre():
@@ -43,10 +45,15 @@ def anlegen(jahr, vorlage, mit_plan):
             neu.eintraege = [
                 Eintrag(fachgruppe_id=e.fachgruppe_id, tag=e.tag, stunde=e.stunde,
                         woche=e.woche, text=e.text, fach=e.fach, position=e.position,
-                        praesenz=e.praesenz)
+                        praesenz=e.praesenz, zug=e.zug)
                 for e in k.eintraege
             ]
         db.session.add(neu)
+    # Die Zügigkeit gehört zum Aufbau des Jahres und kommt immer mit.
+    db.session.add_all(
+        Zuegigkeit(schuljahr=jahr, fachgruppe_id=z.fachgruppe_id, zuege=z.zuege)
+        for z in db.session.scalars(db.select(Zuegigkeit).where(Zuegigkeit.schuljahr == vorlage))
+    )
     if mit_plan:
         db.session.add_all(
             Feld(schuljahr=jahr, fachgruppe_id=fg, tag=tag, stunde=stunde, fach=fach)
@@ -59,6 +66,6 @@ def loeschen(jahr):
     db.session.execute(db.delete(Eintrag).where(Eintrag.kuk_id.in_(
         db.select(Kuk.id).where(Kuk.schuljahr == jahr)
     )), execution_options={"synchronize_session": False})
-    for modell in (Kuk, Feld, Version):
+    for modell in (Kuk, Feld, Version, Zuegigkeit):
         db.session.execute(db.delete(modell).where(modell.schuljahr == jahr))
     db.session.execute(db.delete(Schuljahr).where(Schuljahr.beginn == jahr))
