@@ -36,6 +36,7 @@ def aktualisieren():
     kuk_mit_vakant()
     eintrag_mit_praesenz()
     eintrag_mit_zug()
+    version_mit_raeumen()
 
 
 def _spalten(tabelle):
@@ -116,6 +117,13 @@ def eintrag_mit_zug():
     spalten = _spalten("eintrag")
     if spalten is not None and "zug" not in spalten:
         _ausfuehren("ALTER TABLE eintrag ADD COLUMN zug VARCHAR(1) NOT NULL DEFAULT 'a'")
+
+
+def version_mit_raeumen():
+    """Versionen halten auch die Räume der Felder fest."""
+    spalten = _spalten("version")
+    if spalten is not None and "raeume" not in spalten:
+        _ausfuehren("ALTER TABLE version ADD COLUMN raeume JSON NOT NULL DEFAULT '[]'")
 
 
 def schuljahr_einfuehren():

@@ -7,12 +7,16 @@ const planDaten = document.getElementById("plan-daten");
 const API = planDaten.dataset.api; // enthält das Schuljahr
 const nurLesen = Boolean(planDaten.dataset.nurLesen); // alte Version ansehen
 let plan = JSON.parse(planDaten.textContent);
-let gezogen = null; // { kuk_id, eintrag_id?, partner_id?, woche?, zelle? } während des Ziehens
+// Während des Ziehens: eine Person { kuk_id, eintrag_id?, partner_id?, woche?, zelle? }
+// oder ein Raum { raum, von? }, von = Feld und Zug, aus dem er kommt.
+let gezogen = null;
 let offen = null; // Eintrag im Dialog
 let offenesFeld = null; // Feld im Dialog: { fachgruppe_id, tag, stunde }
 
 const pool = document.getElementById("pool");
 const poolListe = document.getElementById("pool-liste");
+const raumListe = document.getElementById("raum-liste"); // fehlt beim Ansehen alter Versionen
+const raumLeer = document.getElementById("raum-leer");
 const zellen = [...document.querySelectorAll(".zelle")];
 const modalEl = document.getElementById("eintrag-modal");
 const modal = new bootstrap.Modal(modalEl);
@@ -65,6 +69,11 @@ const zweizuegig = (fachgruppeId) => plan.zuege[fachgruppeId] === 2;
 // Zug unter dem Mauszeiger: linke Hälfte a, rechte b, einzügig immer a
 const zugVon = (ev) => ev.target.closest?.(".zug-haelfte")?.dataset.zug ?? "a";
 
+const gleicherRaum = (a, b) => a.toLocaleLowerCase("de") === b.toLocaleLowerCase("de");
+
+const raumVon = ({ fachgruppe_id, tag, stunde }, zug) => plan.raeume.find((r) =>
+  r.fachgruppe_id === fachgruppe_id && r.tag === tag && r.stunde === stunde && r.zug === zug)?.raum ?? "";
+
 const feldVon = (z) => ({
   fachgruppe_id: +z.dataset.fachgruppe, tag: +z.dataset.tag, stunde: +z.dataset.stunde,
 });
@@ -87,6 +96,29 @@ function ziehbar(chip, daten) {
     belegteMarkieren();
   });
   chip.addEventListener("dragend", ziehenBeenden);
+}
+
+function raumZiehbar(element, daten) {
+  if (nurLesen) return;
+  element.draggable = true;
+  element.addEventListener("dragstart", (ev) => {
+    gezogen = daten;
+    ev.dataTransfer.effectAllowed = "copyMove";
+    ev.dataTransfer.setData("text/plain", daten.raum);
+    element.classList.add("zieht");
+    raumBelegtMarkieren();
+  });
+  element.addEventListener("dragend", ziehenBeenden);
+}
+
+// Raum im Feld, zweizügig je Zug. Steht vor den KuK und rechts oben (float in app.css).
+function raumSchild(feld, zug) {
+  const raum = raumVon(feld, zug);
+  if (!raum) return [];
+  const schild = el("div", "raum", raum);
+  schild.title = `Raum ${raum}` + (nurLesen ? "" : ": in ein anderes Feld ziehen oder zum Entfernen auf die Liste links");
+  raumZiehbar(schild, { raum, von: { ...feld, zug } });
+  return [schild];
 }
 
 function zeichnen() {
@@ -113,6 +145,16 @@ function zeichnen() {
     ziehbar(chip, { kuk_id: k.id });
     return chip;
   }));
+
+  if (raumListe) {
+    raumListe.replaceChildren(...plan.abteilungsraeume.map((raum) => {
+      const vorlage = el("div", "raum raum-vorlage", raum);
+      vorlage.title = `Raum ${raum} in ein Feld ziehen`;
+      raumZiehbar(vorlage, { raum });
+      return vorlage;
+    }));
+    raumLeer.hidden = plan.abteilungsraeume.length > 0;
+  }
 
   for (const z of zellen) {
     const feld = feldVon(z);
@@ -154,14 +196,14 @@ function zeichnen() {
       return chip;
     });
     if (!geteilt) {
-      z.replaceChildren(...chips);
+      z.replaceChildren(...raumSchild(feld, "a"), ...chips);
       continue;
     }
     // Zweizügig: links Zug a, rechts Zug b
     const haelften = ZUEGE.map((zug) => {
       const haelfte = el("div", "zug-haelfte");
       haelfte.dataset.zug = zug;
-      haelfte.append(...chips.filter((c) => c.dataset.zug === zug));
+      haelfte.append(...raumSchild(feld, zug), ...chips.filter((c) => c.dataset.zug === zug));
       return haelfte;
     });
     const zuege = el("div", "zuege");
@@ -229,6 +271,19 @@ function belegteMarkieren() {
   }
 }
 
+// Termine, zu denen der gezogene Raum schon in einem anderen Feld steht.
+// Gleiche Regel wie _raum_belegt() auf dem Server.
+function raumBelegtMarkieren() {
+  const { raum, von } = gezogen;
+  const herkunft = (r) => von && r.fachgruppe_id === von.fachgruppe_id && r.zug === von.zug &&
+    r.tag === von.tag && [von.stunde, partnerStunde(von.stunde)].includes(r.stunde);
+  for (const z of zellen) {
+    z.classList.toggle("belegt", plan.raeume.some((r) => gleicherRaum(r.raum, raum) && !herkunft(r) &&
+      r.tag === +z.dataset.tag && r.stunde === +z.dataset.stunde &&
+      r.fachgruppe_id !== +z.dataset.fachgruppe));
+  }
+}
+
 function ziehenBeenden() {
   gezogen = null;
   document.querySelectorAll(".belegt, .ziel, .zieht")
@@ -275,7 +330,7 @@ function ablageziel(element, erlaubt, markieren, ablegen) {
 
 for (const z of zellen) {
   // Belegte Termine lehnt der Server ab und nennt dabei den Grund.
-  ablageziel(z, () => true, (ev) => zielfelder(z, zugVon(ev)), ({ kuk_id, eintrag_id }, ev) => {
+  ablageziel(z, () => !gezogen.raum, (ev) => zielfelder(z, zugVon(ev)), ({ kuk_id, eintrag_id }, ev) => {
     const ziel = { ...feldVon(z), zug: zugVon(ev) };
     if (eintrag_id) aendern("PATCH", `${API}/eintraege/${eintrag_id}`, { ...ziel, doppelstunde: true });
     else aendern("POST", `${API}/eintraege`, { kuk_id, ...ziel });
@@ -283,6 +338,19 @@ for (const z of zellen) {
 }
 ablageziel(pool, () => Boolean(gezogen.eintrag_id), () => [pool], ({ eintrag_id }) => {
   aendern("DELETE", `${API}/eintraege/${eintrag_id}?doppelstunde=1`);
+});
+
+// Räume: ins Feld (zweizügig in den Zug) für die Doppelstunde, zurück auf die Liste entfernt ihn.
+for (const z of zellen) {
+  ablageziel(z, () => Boolean(gezogen.raum), (ev) => zielfelder(z, zugVon(ev)), ({ raum, von }, ev) => {
+    const ziel = { ...feldVon(z), zug: zweizuegig(+z.dataset.fachgruppe) ? zugVon(ev) : "a" };
+    if (von && von.fachgruppe_id === ziel.fachgruppe_id && von.tag === ziel.tag &&
+        von.stunde === ziel.stunde && von.zug === ziel.zug) return; // an Ort und Stelle losgelassen
+    aendern("PUT", `${API}/raeume`, von ? { ...ziel, raum, von } : { ...ziel, raum });
+  });
+}
+ablageziel(pool, () => Boolean(gezogen.raum && gezogen.von), () => [pool], ({ von }) => {
+  aendern("PUT", `${API}/raeume`, { ...von, raum: "" });
 });
 
 // --- Dialog -----------------------------------------------------------------

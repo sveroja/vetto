@@ -8,7 +8,9 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from .export import FARBEN, farbschluessel, in_spalte, spalten, text_person, text_uebersicht
+from .export import (
+    FARBEN, farbschluessel, in_spalte, raum_text, spalten, text_person, text_uebersicht,
+)
 from .models import FAECHER, STUNDEN
 
 SPALTENBREITE = 26  # Zeichen, zweizügig je Zug SPALTENBREITE_ZUG
@@ -46,7 +48,8 @@ def _blattname(wb, name):
 
 
 def _blatt(wb, blattname, titel, unterzeile, eintraege, text, felder, fachgruppe=None, legende=True,
-           zuege=1):
+           zuege=1, raum=None):
+    """raum(tag, zug, stunde): Raum eines Feldes, steht in einer eigenen Zeile über den KuK."""
     ws = wb.create_sheet(_blattname(wb, blattname))
     _schreiben(ws, 1, 1, titel, font=Font(bold=True, size=14, color=BLAU))
     _schreiben(ws, 2, 1, unterzeile, font=Font(size=9, color=GRAU))
@@ -70,6 +73,9 @@ def _blatt(wb, blattname, titel, unterzeile, eintraege, text, felder, fachgruppe
     for stunde in STUNDEN:
         # Jede Person bekommt eine eigene Zelle, damit jede ihre Fachfarbe haben kann.
         inhalte = [[e for e in eintraege if in_spalte(e, tag, zug, stunde)] for tag, zug, _ in plan]
+        raeume = [raum(tag, zug, stunde) if raum else "" for tag, zug, _ in plan]
+        if any(raeume):
+            inhalte = [[raum_text(r)] + inhalt for r, inhalt in zip(raeume, inhalte)]
         anzahl = max(1, *(len(s) for s in inhalte))
         for nr in range(anzahl):
             oben = DICK if nr == 0 else None
@@ -78,7 +84,11 @@ def _blatt(wb, blattname, titel, unterzeile, eintraege, text, felder, fachgruppe
             ws.cell(zeile + nr, 1).border = Border(top=oben, bottom=unten, left=DICK, right=DICK)
             for spalte, ((tag, zug, _), inhalt) in enumerate(zip(plan, inhalte), start=2):
                 e = inhalt[nr] if nr < len(inhalt) else None
-                if e:
+                schrift_stil = {}
+                if isinstance(e, str):  # Raum, in der Farbe des Feldes
+                    fach, wert = felder.get((fachgruppe, tag, stunde), ""), e or None
+                    schrift_stil = {"size": 9, "italic": True}
+                elif e:
                     fach, wert = farbschluessel(e, felder), text(e)
                     zeilen_text = max(zeilen_text, sum(
                         math.ceil(len(z) / (breite - 3)) or 1 for z in wert.split("\n")
@@ -89,7 +99,7 @@ def _blatt(wb, blattname, titel, unterzeile, eintraege, text, felder, fachgruppe
                 flaeche, schrift = FARBEN[fach]
                 # Zwischen a und b nur eine dünne Linie: beide gehören zum selben Feld
                 zelle = _schreiben(
-                    ws, zeile + nr, spalte, wert, font=Font(color=_hex(schrift)),
+                    ws, zeile + nr, spalte, wert, font=Font(color=_hex(schrift), **schrift_stil),
                     alignment=Alignment(wrap_text=True, vertical="top"),
                     border=Border(top=oben or DUENN, bottom=unten or DUENN,
                                   left=DUENN if zug == "b" else DICK,
@@ -117,14 +127,15 @@ def excel(auswahl):
     wb.remove(wb.active)
     for fg in auswahl.fachgruppen:
         _blatt(wb, fg.name, fg.name, auswahl.stand, auswahl.eintraege_von_gruppe(fg),
-               text_uebersicht, auswahl.felder, fachgruppe=fg.id, zuege=auswahl.zuege.get(fg.id, 1))
+               text_uebersicht, auswahl.felder, fachgruppe=fg.id, zuege=auswahl.zuege.get(fg.id, 1),
+               raum=lambda tag, zug, stunde, fg=fg: auswahl.raum(fg, tag, zug, stunde))
     if auswahl.praesenz:
         _blatt(wb, "Präsenz", "Präsenz aller KuK", auswahl.stand, auswahl.praesenz_eintraege,
                text_uebersicht, {}, legende=False)
     for k in auswahl.kuk:
         _blatt(wb, f"{k.kuerzel} {k.nachname}", f"{k.name} ({k.kuerzel})", auswahl.kuk_zeile(k),
                auswahl.eintraege_von_kuk(k),
-               lambda e: text_person(e, auswahl.felder), auswahl.felder)
+               lambda e: text_person(e, auswahl.felder, auswahl.raeume), auswahl.felder)
     puffer = io.BytesIO()
     wb.save(puffer)
     return puffer.getvalue()

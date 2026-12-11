@@ -31,11 +31,16 @@
 {% endif %}
 <p class="legende small mb-2">
   {% for wert, name in faecher.items() if wert %}<span class="legende-fach fach-{{ wert }}">{{ name }}</span>{% endfor %}
-  <span class="text-muted">{% if not version %}Feld anklicken: Fach für alle darin. Person anklicken: eigenes Fach. Person auf eine andere im selben Feld ziehen: Plätze tauschen, zwischen a und b für die ganze Doppelstunde. {% endif %}Zahl im Plan: Stunden der Person in dieser Fachgruppe.</span>
+  <span class="text-muted">{% if not version %}Feld anklicken: Fach für alle darin. Person anklicken: eigenes Fach. Person auf eine andere im selben Feld ziehen: Plätze tauschen, zwischen a und b für die ganze Doppelstunde. Räume aus der Liste links in ein Feld ziehen (zweizügig in a oder b), zum Entfernen zurückziehen. {% endif %}Zahl im Plan: Stunden der Person in dieser Fachgruppe.</span>
 </p>
 <div class="planung">
   <aside class="pool card" id="pool">
     <div class="card-body p-2">
+      {% if not version %}
+      <h2 class="h6 mb-1">Räume</h2>
+      <div class="raum-liste mb-2" id="raum-liste"></div>
+      <p class="small mb-2" id="raum-leer"><a href="{{ url_for('main.einstellungen', _anchor='raeume') }}">Abteilungsräume festlegen</a></p>
+      {% endif %}
       <h2 class="h6 mb-1">KuK</h2>
       <p class="text-muted small mb-2">{% if version %}Freie Wochenstunden in dieser Version.{% else %}In einen Plan ziehen (setzt die Doppelstunde), zum Entfernen hierher zurückziehen. Die Zahl hier zeigt die freien Wochenstunden.{% endif %}</p>
       <div id="pool-liste"></div>
@@ -49,7 +54,7 @@
     {% for fg in fachgruppen %}
     <section class="card">
       <h2 class="card-header fg-kopf h6 mb-0">{{ fg.name }}{% if zuege[fg.id] == 2 %} <span class="fw-normal small">· zweizügig</span>{% endif %}</h2>
-      <table class="plan">
+      <table class="plan{{ ' plan-zweizuegig' if zuege[fg.id] == 2 }}">
         <thead><tr><th scope="col"><span class="visually-hidden">Stunde</span></th>{% for t in tage %}<th scope="col">{{ t }}</th>{% endfor %}</tr>
         {% if zuege[fg.id] == 2 %}<tr class="zug-kopf"><th></th>{% for t in tage %}<th><span>a</span><span>b</span></th>{% endfor %}</tr>{% endif %}</thead>
         <tbody>

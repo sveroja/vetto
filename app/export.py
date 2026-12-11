@@ -15,7 +15,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import KeepInFrame, Paragraph, Spacer, Table
 
-from .models import FAECHER, STUNDEN, TAGE, WOCHEN, ZUEGE, fach_text, fach_von
+from .models import FAECHER, STUNDEN, TAGE, WOCHEN, ZUEGE, fach_text, fach_von, raum_von
 
 # Eigene Schrift: Die PDF-Standardschriften können z.B. kein ł, ş oder ı.
 SCHRIFT, FETT = "DejaVu", "DejaVu-Bold"
@@ -55,6 +55,11 @@ class Auswahl:
     praesenz: bool = False  # Blatt mit der Präsenz aller KuK
     praesenz_eintraege: list = ()
     zuege: dict = field(default_factory=dict)  # {fachgruppe_id: 1 oder 2}
+    raeume: dict = field(default_factory=dict)  # wie aus alle_raeume()
+
+    def raum(self, fg, tag, zug, stunde):
+        """Raum eines Feldes, zug wie aus spalten(): None bei einzügigen Fachgruppen."""
+        return self.raeume.get((fg.id, tag, stunde, zug or "a"), "")
 
     def eintraege_von_gruppe(self, fg):
         return [e for e in self.eintraege if e.fachgruppe_id == fg.id]
@@ -84,10 +89,15 @@ def farbschluessel(e, felder):
     return "PRAES" if e.praesenz else fach_von(e, felder)
 
 
-def text_person(e, felder):
+def raum_text(raum):
+    return f"Raum {raum}" if raum else ""
+
+
+def text_person(e, felder, raeume=None):
     kopf = e.art
     woche = f", {WOCHEN[e.woche]}" if e.woche else ""
-    details = " · ".join(t for t in (fach_text(e, felder), e.text) if t)
+    raum = raum_text(raum_von(e, raeume or {}))
+    details = " · ".join(t for t in (fach_text(e, felder), raum, e.text) if t)
     return f"{kopf}{woche}" + (f"\n{details}" if details else "")
 
 
@@ -103,36 +113,41 @@ def _csv(zeilen):
     # Semikolon und BOM, damit deutsches Excel Spalten und Umlaute erkennt
     schreiber = csv.writer(puffer, delimiter=";", lineterminator="\r\n")
     schreiber.writerow(
-        ["Fachgruppe", "Tag", "Stunde", "Woche", "Kürzel", "Nachname", "Vorname", "Fach", "Text"]
+        ["Fachgruppe", "Tag", "Stunde", "Woche", "Kürzel", "Nachname", "Vorname", "Fach", "Raum",
+         "Text"]
     )
     schreiber.writerows(zeilen)
     return puffer.getvalue().encode("utf-8-sig")
 
 
-def _csv_zeile(e, felder):
+def _csv_zeile(e, felder, raeume):
     return [
         _zelle(e.art),
         TAGE[e.tag], e.stunde, WOCHEN[e.woche],
         _zelle(e.kuk.kuerzel), _zelle(e.kuk.nachname), _zelle(e.kuk.vorname),
-        fach_text(e, felder), _zelle(e.text),
+        fach_text(e, felder), _zelle(raum_von(e, raeume)), _zelle(e.text),
     ]
 
 
-def kuk_csv(eintraege, felder):
-    return _csv(_csv_zeile(e, felder) for e in eintraege)
+def kuk_csv(eintraege, felder, raeume):
+    return _csv(_csv_zeile(e, felder, raeume) for e in eintraege)
 
 
-def uebersicht_csv(fachgruppen, eintraege, felder):
-    """Felder mit Fach, aber ohne KuK, stehen mit leerem Namen in der Liste."""
+def uebersicht_csv(fachgruppen, eintraege, felder, raeume):
+    """Felder mit Fach oder Raum, aber ohne KuK, stehen mit leerem Namen in der Liste."""
     namen = {fg.id: fg.name for fg in fachgruppen}
-    zeilen = [((e.fachgruppe_id, e.tag, e.stunde), _csv_zeile(e, felder)) for e in eintraege]
+    zeilen = [((e.fachgruppe_id, e.tag, e.stunde), _csv_zeile(e, felder, raeume))
+              for e in eintraege]
     besetzt = {feld for feld, _ in zeilen}
-    for feld, fach in felder.items():
-        if feld not in besetzt:
-            fg, tag, stunde = feld
-            zeilen.append(
-                (feld, [_zelle(namen[fg]), TAGE[tag], stunde, "", "", "", "", FAECHER[fach], ""])
-            )
+    leer = set(felder) | {(fg, tag, stunde) for fg, tag, stunde, _ in raeume}
+    for feld in sorted(leer - besetzt):
+        fg, tag, stunde = feld
+        raum = " / ".join(r for z in ZUEGE if (r := raeume.get((*feld, z))))
+        zeilen.append((feld, [
+            _zelle(namen[fg]), TAGE[tag], stunde, "", "", "", "",
+            FAECHER[felder[feld]] if feld in felder else "",
+            _zelle(raum), "",
+        ]))
     zeilen.sort(key=lambda z: z[0])
     return _csv(zeile for _, zeile in zeilen)
 
@@ -158,18 +173,30 @@ def _kaertchen(inhalt, breite, groesse, farben):
     )
 
 
-def _raster(eintraege, beschriftung, farben, breite, hoehe, groesse, hintergrund=(), zuege=1):
+def _raster(eintraege, beschriftung, farben, breite, hoehe, groesse, hintergrund=(), zuege=1,
+            raum=None):
     """Tabelle Mo-Fr, 1.-8. Stunde, zweizügig mit a und b je Tag.
-    hintergrund: (tag, stunde, fach) je gefärbtem Feld."""
+    hintergrund: (tag, stunde, fach) je gefärbtem Feld. raum(tag, zug, stunde): Raum des Feldes."""
     links = 7 * mm
     plan = spalten(zuege)
     spalte = (breite - links) / len(plan)
     kopf = _stil(groesse, alignment=1, textColor=GRAU)
+    faecher = {(tag, stunde): fach for tag, stunde, fach in hintergrund}
+
+    def raumzeile(tag, zug, stunde):
+        name = raum(tag, zug, stunde) if raum else ""
+        if not name:
+            return []
+        fach = faecher.get((tag, stunde))
+        farbe = FARBEN[fach][1] if fach else GRAU
+        return [Paragraph(escape(raum_text(name)), _stil(groesse * 0.85, alignment=2, textColor=farbe))]
+
     zeilen = [[""] + [Paragraph(f"<b>{escape(t)}</b>", kopf) for _, _, t in plan]]
     for stunde in STUNDEN:
         zeilen.append([Paragraph(f"<b>{stunde}</b>", kopf)] + [
-            [_kaertchen(beschriftung(e), spalte - 4, groesse, farben(e))
-             for e in eintraege if in_spalte(e, tag, zug, stunde)]
+            raumzeile(tag, zug, stunde) + [
+                _kaertchen(beschriftung(e), spalte - 4, groesse, farben(e))
+                for e in eintraege if in_spalte(e, tag, zug, stunde)]
             for tag, zug, _ in plan
         ])
     kopfhoehe = groesse * 1.25 + 4
@@ -238,6 +265,7 @@ def _gruppen_raster(fg, auswahl, breite, hoehe, groesse):
         lambda e: _markup(text_uebersicht(e), e.kuk.kuerzel),
         lambda e: FARBEN[e.eigenes_fach] if e.eigenes_fach else (white, HexColor("#1d2b38")),
         breite, hoehe, groesse, hintergrund, auswahl.zuege.get(fg.id, 1),
+        lambda tag, zug, stunde: auswahl.raum(fg, tag, zug, stunde),
     )
 
 
@@ -272,7 +300,7 @@ def _seite_kuk(c, kuk, auswahl):
     hoehe, felder = oben - RAND, auswahl.felder
 
     def text(e):
-        return _markup(text_person(e, felder), e.art)
+        return _markup(text_person(e, felder, auswahl.raeume), e.art)
 
     plan = _raster(auswahl.eintraege_von_kuk(kuk), text,
                    lambda e: FARBEN[farbschluessel(e, felder)], INNEN, hoehe - 2, 9)

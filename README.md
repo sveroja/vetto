@@ -64,6 +64,22 @@ Ein neues Schuljahr übernimmt die Zügigkeit der Vorlage.
 - In den Exporten hat jeder Tag zwei Spalten („Mo a“, „Mo b“). In CSV und in den Plänen der Personen steht der
   Zug hinter der Fachgruppe, z.B. „Fachgruppe 1 b“.
 
+## Räume
+
+Die Abteilungsräume stehen in den Einstellungen (durch Komma oder Zeilenumbruch getrennt). Sie gelten für das
+geöffnete Schuljahr, ein neues Schuljahr übernimmt sie. In der Übersicht stehen sie links über den KuK.
+
+- Einen Raum in ein Feld ziehen setzt ihn für die Doppelstunde, zweizügig in den Zug der Hälfte, in der man
+  loslässt. Im Feld steht er gelb gestrichelt rechts oben.
+- Einen Raum im Plan in ein anderes Feld ziehen verschiebt ihn, auf die Liste links zurückziehen entfernt ihn.
+- Ein Raum steht zur selben Zeit nur in einem Feld. Beim Ziehen sind belegte Termine schraffiert, der Server
+  lehnt sie ab. Ist nur die andere Stunde der Doppelstunde belegt, gilt der Raum nur für diese eine.
+- Räume gehören zu den Versionen und werden beim Kopieren eines Schuljahres mit Plan mitgenommen. Aus der Liste
+  gelöschte Abteilungsräume bleiben in den Feldern stehen.
+- Zurück auf einzügig: Der Raum aus Zug b bleibt nur, wenn in a keiner steht.
+- In den Exporten steht der Raum im Feld (PDF), in einer eigenen Zeile über den KuK (Excel), als Spalte
+  „Raum“ (CSV) und in den Plänen der Personen hinter dem Fach.
+
 ## Präsenz
 
 Präsenz ist Anwesenheit ohne Unterricht. Sie wird im Plan der einzelnen Person gesetzt: das Feld „Präsenz“
@@ -82,8 +98,8 @@ Anklicken ändert Woche A/B, Text und Doppelstunde.
 - **PDF und Excel** auf der Übersicht: In einem Auswahlfenster werden die Blätter angehakt, also einzelne
   Fachgruppen und KuK, im PDF auch die Übersicht aller Fachgruppen auf einer Seite. In Excel ist jedes Blatt
   ein eigenes Tabellenblatt mit Stundenplan. Auf der Seite einer Person gibt es beides nur für sie.
-- **CSV** ist eine Liste mit einer Zeile pro Stunde und Semikolon für deutsches Excel. Felder mit Fach, aber
-  ohne KuK, stehen mit leerem Namen darin.
+- **CSV** ist eine Liste mit einer Zeile pro Stunde und Semikolon für deutsches Excel. Felder mit Fach oder
+  Raum, aber ohne KuK, stehen mit leerem Namen darin.
 
 Fixe Stunden stehen nur in den Blättern und Listen der jeweiligen Person.
 Der Dateiname nennt die Version des Plans, z.B. `Stundenplan_2026-27_Uebersicht_Version_07.12-2.csv`.

@@ -6,7 +6,7 @@ einem neuen Tag beginnt die nächste. Name: Tag.Monat-Nummer, z.B. 07.12-2.
 from datetime import datetime, timedelta
 
 from .extensions import db
-from .models import Eintrag, Feld, Kuk, Version
+from .models import Eintrag, Feld, Kuk, Raum, Version
 
 PAUSE = timedelta(minutes=30)
 EINTRAG_SPALTEN = (
@@ -14,6 +14,7 @@ EINTRAG_SPALTEN = (
     "praesenz", "zug",
 )
 FELD_SPALTEN = ("fachgruppe_id", "tag", "stunde", "fach")
+RAUM_SPALTEN = ("fachgruppe_id", "tag", "stunde", "zug", "raum")
 
 
 def jetzt():
@@ -42,31 +43,33 @@ def _schnappschuss(jahr):
         _zeilen(Eintrag, EINTRAG_SPALTEN, _eintraege_aus(jahr),
                 ("kuk_id", "tag", "stunde", "woche")),
         _zeilen(Feld, FELD_SPALTEN, Feld.schuljahr == jahr, ("fachgruppe_id", "tag", "stunde")),
+        _zeilen(Raum, RAUM_SPALTEN, Raum.schuljahr == jahr,
+                ("fachgruppe_id", "tag", "stunde", "zug")),
     )
 
 
 def inhalt(version):
-    """(Einträge, Felder). In älteren Versionen fehlen manche Spalten am Eintrag."""
+    """(Einträge, Felder, Räume). In älteren Versionen fehlen manche Spalten am Eintrag."""
     alt = {"fach": "", "position": 0, "praesenz": False, "zug": "a"}
-    return [{**alt, **e} for e in version.eintraege], version.felder
+    return [{**alt, **e} for e in version.eintraege], version.felder, version.raeume or []
 
 
 def festhalten(jahr, notiz="", neu=False, offen=True):
     """Hält den aktuellen Stand des Schuljahres fest. Der Aufrufer macht den Commit."""
     db.session.flush()
     stand, zeit, letzte = _schnappschuss(jahr), jetzt(), aktuelle_version(jahr)
-    if stand == (inhalt(letzte) if letzte else ([], [])):
+    if stand == (inhalt(letzte) if letzte else ([], [], [])):
         return  # nichts am Plan geändert
     if (letzte and letzte.offen and not neu
             and letzte.beginn.date() == zeit.date() and zeit - letzte.zuletzt < PAUSE):
-        (letzte.eintraege, letzte.felder), letzte.zuletzt = stand, zeit
+        (letzte.eintraege, letzte.felder, letzte.raeume), letzte.zuletzt = stand, zeit
         return
     nummer = 1
     if letzte and letzte.beginn.date() == zeit.date():
         nummer = letzte.nummer + 1
     db.session.add(Version(
         schuljahr=jahr, beginn=zeit, zuletzt=zeit, nummer=nummer, offen=offen, notiz=notiz,
-        eintraege=stand[0], felder=stand[1],
+        eintraege=stand[0], felder=stand[1], raeume=stand[2],
     ))
 
 
@@ -85,9 +88,11 @@ def wiederherstellen(version):
         db.delete(Eintrag).where(_eintraege_aus(jahr)),
         execution_options={"synchronize_session": False},
     )
-    db.session.execute(db.delete(Feld).where(Feld.schuljahr == jahr))
+    for modell in (Feld, Raum):
+        db.session.execute(db.delete(modell).where(modell.schuljahr == jahr))
     db.session.add_all(Eintrag(**e) for e in eintraege)
     db.session.add_all(Feld(schuljahr=jahr, **f) for f in version.felder)
+    db.session.add_all(Raum(schuljahr=jahr, **r) for r in inhalt(version)[2])
     festhalten(jahr, notiz=f"Wiederhergestellt aus {version.name}", neu=True)
     return len(version.eintraege) - len(eintraege)
 

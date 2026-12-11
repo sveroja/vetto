@@ -32,6 +32,19 @@
         <button class="btn btn-primary" type="submit">Speichern</button>
       </form>
     </div></div>
+    <div class="card mb-4" id="raeume"><div class="card-body">
+      <h2 class="card-title h5">Abteilungsräume</h2>
+      <p class="small text-muted mb-2">Diese Räume stehen in der Übersicht zum Ziehen in die Felder bereit.
+        Getrennt durch Komma oder Zeilenumbruch, je höchstens {{ max_raum }} Zeichen. Sie gelten für {{ jahr|jahr_name }},
+        ein neues Schuljahr übernimmt sie. Räume, die schon in Feldern stehen, bleiben dort.</p>
+      <form method="post" action="{{ url_for('main.raeume_speichern') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label class="visually-hidden" for="raeume-eingabe">Abteilungsräume</label>
+        <textarea class="form-control mb-2" id="raeume-eingabe" name="raeume" rows="3"
+                  placeholder="z.B. A101, A102, B204">{{ abteilungsraeume|join(", ") }}</textarea>
+        <button class="btn btn-primary" type="submit">Speichern</button>
+      </form>
+    </div></div>
     <div class="card"><div class="card-body">
       <h2 class="card-title h5">Sicherungskopien</h2>
       {% if sicherung.ordner %}
@@ -108,7 +121,7 @@
         </div>
         <div class="form-check mb-3">
           <input class="form-check-input" type="radio" name="umfang" id="umfang-alles" value="alles">
-          <label class="form-check-label" for="umfang-alles">Alles kopieren: KuK, Pläne, Fächer und fixe Stunden</label>
+          <label class="form-check-label" for="umfang-alles">Alles kopieren: KuK, Pläne, Fächer, Räume und fixe Stunden</label>
         </div>
         <button class="btn btn-primary" type="submit">Anlegen</button>
       </form>

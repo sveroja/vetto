@@ -535,12 +535,12 @@ def test_export_csv(client):
     assert antwort.data.startswith(b"\xef\xbb\xbf")
     zeilen = antwort.data.decode("utf-8-sig").splitlines()
     assert zeilen[1:] == [
-        'Fachgruppe 1;Mo;1;Woche B;AHO;Ahorn;Anna;Englisch;"\'=1+1;ü"',
-        "Fachgruppe 1;Mo;2;jede Woche;AHO;Ahorn;Anna;;",
-        "Fachgruppe 1;Mo;5;;;;;Lernfeld;",
+        'Fachgruppe 1;Mo;1;Woche B;AHO;Ahorn;Anna;Englisch;;"\'=1+1;ü"',
+        "Fachgruppe 1;Mo;2;jede Woche;AHO;Ahorn;Anna;;;",
+        "Fachgruppe 1;Mo;5;;;;;Lernfeld;;",
     ]
     person = client.get("/export/kuk/1.csv").data.decode("utf-8-sig").splitlines()
-    assert len(person) == 4 and person[3] == "fix;Fr;1;jede Woche;AHO;Ahorn;Anna;;Metall"
+    assert len(person) == 4 and person[3] == "fix;Fr;1;jede Woche;AHO;Ahorn;Anna;;;Metall"
 
 
 def test_export_pdf(client):
@@ -1036,7 +1036,7 @@ def test_praesenz_uebersicht_und_exporte(client, client27):
     vakant(client)
     assert client.get("/kuk/1").text.count("block block-praesenz") == 3  # zwei plus die Vorlage
     person = client.get("/export/kuk/1.csv").data.decode("utf-8-sig").splitlines()
-    assert person[1] == "Präsenz;Mo;1;jede Woche;AHO;Ahorn;Anna;;"
+    assert person[1] == "Präsenz;Mo;1;jede Woche;AHO;Ahorn;Anna;;;"
     assert len(client.get("/export/uebersicht.csv").data.decode("utf-8-sig").splitlines()) == 1
     assert excel(client, "kuk=1")["AHO Ahorn"]["B6"].value == "Präsenz"
     assert seitenzahl(client.get("/export/auswahl.pdf?kuk=1")) == 1
@@ -1180,8 +1180,8 @@ def test_zweizuegig_exporte(client):
     client.post("/api/eintraege", json={"kuk_id": 2, "fachgruppe_id": 1, "tag": 0, "stunde": 1, "zug": "b"})
     feld_setzen(client, "LF")
     zeilen = client.get("/export/uebersicht.csv").data.decode("utf-8-sig").splitlines()
-    assert zeilen[1:3] == ["Fachgruppe 1 a;Mo;1;jede Woche;AHO;Ahorn;Anna;Lernfeld;",
-                           "Fachgruppe 1 b;Mo;1;jede Woche;BIR;Ahorn;Anna;Lernfeld;"]
+    assert zeilen[1:3] == ["Fachgruppe 1 a;Mo;1;jede Woche;AHO;Ahorn;Anna;Lernfeld;;",
+                           "Fachgruppe 1 b;Mo;1;jede Woche;BIR;Ahorn;Anna;Lernfeld;;"]
     wb = excel(client, "fg=1&fg=2&kuk=2")
     ws = wb["Fachgruppe 1"]
     assert [z.value for z in ws[5]][:5] == ["Std.", "Mo a", "Mo b", "Di a", "Di b"]
@@ -1231,4 +1231,138 @@ def test_datenbank_ohne_zug(tmp_path):
     assert zuege_im_plan(c)[(0, 1)] == [("AHO", "a")]
     with app.app_context():
         assert versionen.inhalt(versionen.aktuelle_version(2026)) == versionen._schnappschuss(2026)
+        db.engine.dispose()
+
+
+def raeume_vorgeben(client, text):
+    return client.post("/einstellungen/raeume", data={"raeume": text})
+
+
+def raum(client, name, fg=1, tag=0, stunde=1, zug="a", **extra):
+    return client.put("/api/raeume", json={
+        "fachgruppe_id": fg, "tag": tag, "stunde": stunde, "zug": zug, "raum": name, **extra})
+
+
+def raeume(client):
+    """{(fachgruppe_id, tag, stunde, zug): raum}"""
+    return {(r["fachgruppe_id"], r["tag"], r["stunde"], r["zug"]): r["raum"]
+            for r in client.get("/api/plan").json["raeume"]}
+
+
+def test_abteilungsraeume_vorgeben(client, client27):
+    assert "Abteilungsräume festlegen" in client.get("/").text
+    raeume_vorgeben(client, "B 10, a 9;\r\nB 9\r\n, A 9 ,, b  10")
+    assert client.get("/api/plan").json["abteilungsraeume"] == ["a 9", "B 9", "B 10"]
+    assert "a 9, B 9, B 10</textarea>" in client.get("/einstellungen").text
+    # Zu lang: nichts geändert
+    assert raeume_vorgeben(client, "A1, " + "x" * 13).status_code == 302
+    assert "höchstens 12 Zeichen" in client.get("/einstellungen").text
+    assert client.get("/api/plan").json["abteilungsraeume"] == ["a 9", "B 9", "B 10"]
+    # Ein neues Schuljahr übernimmt sie, auch ohne Plan
+    neues_jahr(client)
+    assert client27.get("/api/plan").json["abteilungsraeume"] == ["a 9", "B 9", "B 10"]
+    raeume_vorgeben(client27, "")
+    assert client27.get("/api/plan").json["abteilungsraeume"] == []
+    assert len(client.get("/api/plan").json["abteilungsraeume"]) == 3
+
+
+def test_raum_setzen_verschieben_entfernen(client, app):
+    # Ganze Doppelstunde, einzügig immer Zug a
+    assert raum(client, " A1 ").status_code == 200
+    raum(client, "A2", fg=2, zug="b")
+    assert raeume(client) == {(1, 0, 1, "a"): "A1", (1, 0, 2, "a"): "A1",
+                              (2, 0, 1, "a"): "A2", (2, 0, 2, "a"): "A2"}
+    # Zur selben Zeit nur in einem Feld, auch in anderer Schreibweise
+    antwort = raum(client, "a1", fg=3, stunde=2)
+    assert antwort.status_code == 409
+    assert antwort.json["fehler"] == "Raum A1 ist Mo, 2. Stunde schon belegt (Fachgruppe 1)."
+    assert raum(client, "x" * 13, fg=3).status_code == 400
+    # Ist der Raum nur in der anderen Stunde belegt, nur diese eine
+    with app.app_context():
+        db.session.add(models.Raum(schuljahr=2026, fachgruppe_id=4, tag=1, stunde=2, zug="a", raum="R9"))
+        db.session.commit()
+    raum(client, "R9", tag=1, stunde=1)
+    assert (1, 1, 1, "a") in raeume(client) and (1, 1, 2, "a") not in raeume(client)
+    # Verschieben nimmt die Doppelstunde mit
+    von = {"fachgruppe_id": 1, "tag": 0, "stunde": 2, "zug": "a"}
+    assert raum(client, "A1", fg=3, tag=2, stunde=6, von=von).status_code == 200
+    assert raeume(client)[(3, 2, 5, "a")] == raeume(client)[(3, 2, 6, "a")] == "A1"
+    assert (1, 0, 1, "a") not in raeume(client)
+    # Abgelehnt: alles bleibt, wo es war
+    vorher = raeume(client)
+    assert raum(client, "A1", fg=2, von={**von, "fachgruppe_id": 3, "tag": 2, "stunde": 5}).status_code == 200
+    assert raum(client, "R9", fg=2, tag=1, stunde=1,
+                von={"fachgruppe_id": 2, "tag": 0, "stunde": 1, "zug": "a"}).status_code == 409
+    assert raeume(client)[(2, 0, 1, "a")] == "A1" and vorher != raeume(client)
+    # Entfernen: beide Stunden mit demselben Raum
+    raum(client, "", fg=2, stunde=2)
+    assert raeume(client) == {(1, 1, 1, "a"): "R9", (4, 1, 2, "a"): "R9"}
+
+
+def test_raeume_in_zuegen(client, uhr):
+    zuegigkeit(client, fg1=2)
+    raum(client, "B1", tag=1, zug="b")
+    assert raum(client, "B1", tag=1, zug="a").status_code == 409
+    raum(client, "C1", tag=1, stunde=3, zug="a")
+    raum(client, "C2", tag=1, stunde=3, zug="b")
+    assert raeume(client)[(1, 1, 3, "b")] == "C2"
+    # Zurück auf einzügig: b rückt nach a, wenn dort kein Raum steht
+    uhr(12, 7, 14, 0)
+    zuegigkeit(client, fg1=1)
+    assert raeume(client) == {(1, 1, 1, "a"): "B1", (1, 1, 2, "a"): "B1",
+                              (1, 1, 3, "a"): "C1", (1, 1, 4, "a"): "C1"}
+    # Räume gehören zur Version
+    assert version(client) == "07.12-2"
+    client.post("/versionen/1/wiederherstellen")
+    assert raeume(client)[(1, 1, 3, "b")] == "C2"
+    assert client.get("/versionen/1").status_code == 200
+
+
+def test_raeume_in_exporten_und_kopie(client, client27):
+    anlegen(client)
+    setzen(client)
+    feld_setzen(client, "LF")
+    raum(client, "A1")
+    raum(client, "Z9", fg=2, tag=3, stunde=7)
+    assert "Lernfeld · Raum A1" in client.get("/kuk/1").text
+    zeilen = client.get("/export/uebersicht.csv").data.decode("utf-8-sig").splitlines()
+    assert zeilen[0].endswith(";Fach;Raum;Text")
+    assert zeilen[1:] == ["Fachgruppe 1;Mo;1;jede Woche;AHO;Ahorn;Anna;Lernfeld;A1;",
+                          "Fachgruppe 1;Mo;2;jede Woche;AHO;Ahorn;Anna;;A1;",
+                          "Fachgruppe 2;Do;7;;;;;;Z9;",
+                          "Fachgruppe 2;Do;8;;;;;;Z9;"]
+    person = client.get("/export/kuk/1.csv").data.decode("utf-8-sig").splitlines()
+    assert person[1] == "Fachgruppe 1;Mo;1;jede Woche;AHO;Ahorn;Anna;Lernfeld;A1;"
+    wb = excel(client, "fg=1&kuk=1")
+    ws = wb["Fachgruppe 1"]
+    assert [ws.cell(z, 2).value for z in range(6, 10)] == ["Raum A1", "AHO", "Raum A1", "AHO"]
+    assert ws["B6"].fill.fgColor.rgb[2:] == "237A3B" and ws["B6"].font.i
+    assert ws["C6"].value is None and ws["A10"].value == 3
+    assert wb["AHO Ahorn"]["B6"].value == "Fachgruppe 1\nLernfeld · Raum A1"
+    assert seitenzahl(client.get("/export/auswahl.pdf?uebersicht=1&fg=1&fg=2&kuk=1")) == 4
+    # Kopie mit Plan nimmt die Räume mit
+    neues_jahr(client, umfang="alles")
+    assert raeume(client27) == raeume(client)
+
+
+def test_datenbank_ohne_raeume(tmp_path):
+    optionen = {"instance_dir": tmp_path, "WTF_CSRF_ENABLED": False}
+    app = create_app(**optionen)
+    c = app.test_client()
+    anlegen(c)
+    setzen(c)
+    with app.app_context():
+        db.session.execute(db.text("ALTER TABLE version DROP COLUMN raeume"))
+        db.session.execute(db.text("DROP TABLE raum"))
+        db.session.execute(db.text("DROP TABLE abteilungsraum"))
+        db.session.commit()
+        db.engine.dispose()
+    app = create_app(**optionen)
+    c = app.test_client()
+    assert raeume(c) == {} and c.get("/api/plan").json["abteilungsraeume"] == []
+    with app.app_context():
+        assert versionen.inhalt(versionen.aktuelle_version(2026)) == versionen._schnappschuss(2026)
+    raum(c, "A1")
+    assert len(raeume(c)) == 2
+    with app.app_context():
         db.engine.dispose()

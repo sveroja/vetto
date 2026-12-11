@@ -17,9 +17,14 @@ Eine Fachgruppe ist pro Schuljahr ein- oder zweizügig (Zuegigkeit). Zweizügig 
 jedes Feld in Zug a (links) und b (rechts) geteilt, das Fach gilt für beide.
 Jeder Eintrag merkt sich seinen Zug, in einzügigen Fachgruppen zählt er nicht.
 
+Räume gehören wie das Fach zum Feld, zweizügig je Zug (einzügig immer Zug a).
+Ein Raum steht zur selben Zeit nur in einem Feld. Die Abteilungsräume sind die
+Vorgabe eines Schuljahres, aus der man Räume in die Felder zieht.
+
 Schuljahre werden durch das Jahr bezeichnet, in dem sie beginnen: 2026 = 2026/27.
 KuK gibt es pro Schuljahr, Einträge gehören über die KuK zum Schuljahr.
 """
+import re
 from datetime import date
 
 from sqlalchemy.orm import selectinload
@@ -36,6 +41,7 @@ FAECHER = {
     "EN": "Englisch", "WIPO": "WiPo", "VAK": "Vakant",
 }
 ANZAHL_FACHGRUPPEN = 4
+MAX_RAUM = 12  # Zeichen
 
 
 def partner_stunde(stunde):
@@ -228,6 +234,50 @@ def alle_zuege(jahr):
     return {fg.id: zweizuegig.get(fg.id, 1) for fg in alle_fachgruppen()}
 
 
+class Raum(db.Model):
+    """Raum eines Feldes, zweizügig je Zug. Felder ohne Raum haben keine Zeile."""
+
+    schuljahr = db.Column(db.ForeignKey("schuljahr.beginn"), primary_key=True)
+    fachgruppe_id = db.Column(db.ForeignKey("fachgruppe.id"), primary_key=True)
+    tag = db.Column(db.Integer, primary_key=True, autoincrement=False)
+    stunde = db.Column(db.Integer, primary_key=True, autoincrement=False)
+    zug = db.Column(db.String(1), primary_key=True)
+    raum = db.Column(db.String(MAX_RAUM), nullable=False)
+
+
+class Abteilungsraum(db.Model):
+    """Vorgegebene Räume eines Schuljahres, die sich in die Felder ziehen lassen."""
+
+    schuljahr = db.Column(db.ForeignKey("schuljahr.beginn"), primary_key=True)
+    name = db.Column(db.String(MAX_RAUM), primary_key=True)
+
+
+def raum_sortierung(name):
+    """Natürliche Reihenfolge: A 9 vor A 10"""
+    return [int(t) if t.isdigit() else t.casefold() for t in re.split(r"(\d+)", name)]
+
+
+def abteilungsraeume(jahr):
+    return sorted(db.session.scalars(
+        db.select(Abteilungsraum.name).where(Abteilungsraum.schuljahr == jahr)
+    ), key=raum_sortierung)
+
+
+def alle_raeume(jahr):
+    """{(fachgruppe_id, tag, stunde, zug): raum}"""
+    return {
+        (r.fachgruppe_id, r.tag, r.stunde, r.zug): r.raum
+        for r in db.session.scalars(db.select(Raum).where(Raum.schuljahr == jahr))
+    }
+
+
+def raum_von(eintrag, raeume):
+    """Raum des Feldes und Zuges, in dem der Eintrag steht. raeume wie aus alle_raeume()."""
+    if not eintrag.ist_verplant:
+        return ""
+    return raeume.get((eintrag.fachgruppe_id, eintrag.tag, eintrag.stunde, eintrag.zug), "")
+
+
 class Version(db.Model):
     """Stand aller Einträge und Felder. Enthält bewusst keine Namen, nur IDs der KuK."""
 
@@ -240,6 +290,7 @@ class Version(db.Model):
     notiz = db.Column(db.String(100), nullable=False, default="")
     eintraege = db.Column(db.JSON, nullable=False)
     felder = db.Column(db.JSON, nullable=False)
+    raeume = db.Column(db.JSON, nullable=False, default=list, server_default="[]")
 
     @property
     def name(self):

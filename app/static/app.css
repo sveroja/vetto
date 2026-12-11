@@ -41,11 +41,13 @@
 .zelle { height: 2.3rem; padding: 2px; vertical-align: top; background: var(--flaeche, transparent); cursor: pointer; }
 .zelle:hover { box-shadow: inset 0 0 0 2px rgba(24, 130, 145, .35); }
 .nur-lesen .zelle { cursor: default; box-shadow: none; }
-/* Zweizügig: links Zug a, rechts Zug b, getrennt durch einen senkrechten Strich */
+/* Zweizügig: links Zug a, rechts Zug b. Der Strich dazwischen ist so fein wie das Raster,
+   die Grenzen zwischen den Tagen sind kräftiger, damit a und b als ein Feld erkennbar bleiben. */
 .zelle.zweizuegig {
-  background-image: linear-gradient(to right, transparent calc(50% - .5px), #8595a5 calc(50% - .5px),
-    #8595a5 calc(50% + .5px), transparent calc(50% + .5px));
+  background-image: linear-gradient(to right, transparent calc(50% - .5px), var(--linie) calc(50% - .5px),
+    var(--linie) calc(50% + .5px), transparent calc(50% + .5px));
 }
+.plan-zweizuegig td, .plan-zweizuegig thead th + th { border-left: 2px solid #8595a5; }
 .zuege { display: flex; min-height: calc(2.3rem - 6px); }
 .zug-haelfte { flex: 1 1 0; min-width: 0; }
 .zug-haelfte.ziel { outline: 3px solid #f08c00; outline-offset: -1px; }
@@ -88,6 +90,18 @@
 .rest.drueber { background: #c92a2a; }
 .zelle .anzahl { font-size: .65rem; font-variant-numeric: tabular-nums; }
 .zelle .woche { font-size: .6rem; padding: .1rem .12rem; }
+
+/* Räume: hellgelb und gestrichelt, damit sie sich von den KuK abheben. Im Feld rechts oben,
+   die KuK fließen links daneben, so bleibt das Feld meist so hoch wie ohne Raum. */
+.raum {
+  float: right; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  margin: 1px .5px 0 2px; padding: 0 .2rem; font-size: .62rem; line-height: 1.15;
+  background: #fff8db; color: #1d2b38; border: 1px dashed #b08900; border-radius: .2rem; cursor: grab;
+}
+.raum-liste { display: flex; flex-wrap: wrap; gap: .25rem; }
+.raum-liste .raum { float: none; margin: 0; padding: .1rem .3rem; font-size: .75rem; }
+.raum.zieht { opacity: .4; }
+.nur-lesen .raum { cursor: default; }
 
 .export-liste { columns: 14rem; }
 .export-liste .form-check { break-inside: avoid; }

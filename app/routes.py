@@ -1,3 +1,4 @@
+import re
 from collections import Counter
 
 from flask import (
@@ -10,9 +11,10 @@ from werkzeug.utils import secure_filename
 from . import export, export_excel, schuljahre, versionen
 from .extensions import db
 from .models import (
-    FAECHER, STUNDEN, TAGE, WOCHEN, ZUEGE, Eintrag, Fachgruppe, Feld, Kuk, Schuljahr,
-    Version, Zuegigkeit, alle_fachgruppen, alle_felder, alle_kuk, alle_zuege, fach_text,
-    fach_von, jahr_name, partner_stunde, zuege_von,
+    FAECHER, MAX_RAUM, STUNDEN, TAGE, WOCHEN, ZUEGE, Abteilungsraum, Eintrag, Fachgruppe, Feld,
+    Kuk, Raum, Schuljahr, Version, Zuegigkeit, abteilungsraeume, alle_fachgruppen, alle_felder,
+    alle_kuk, alle_raeume, alle_zuege, fach_text, fach_von, jahr_name, partner_stunde,
+    raum_von, zuege_von,
 )
 
 # Das Schuljahr steht in jeder Adresse (/2026/...). So kann man zwei Jahre in zwei
@@ -222,6 +224,10 @@ def _plan(version=None):
         {"fachgruppe_id": fg, "tag": tag, "stunde": stunde, "fach": fach}
         for (fg, tag, stunde), fach in alle_felder(g.jahr).items()
     ]
+    raeume = versionen.inhalt(version)[2] if version else [
+        {"fachgruppe_id": fg, "tag": tag, "stunde": stunde, "zug": zug, "raum": raum}
+        for (fg, tag, stunde, zug), raum in alle_raeume(g.jahr).items()
+    ]
     belegt = Counter()
     for e in eintraege:
         if not e["praesenz"]:
@@ -236,6 +242,8 @@ def _plan(version=None):
         ],
         "eintraege": eintraege,
         "felder": felder,
+        "raeume": raeume,
+        "abteilungsraeume": abteilungsraeume(g.jahr),
         "zuege": alle_zuege(g.jahr),
         "stand": _stand(),
     }
@@ -326,7 +334,7 @@ def _praesenz_eintraege():
 def export_uebersicht_csv():
     """Alle verplanten Stunden der Fachgruppen, ohne fixe Stunden."""
     inhalt = export.uebersicht_csv(
-        alle_fachgruppen(), _verplante_eintraege(), alle_felder(g.jahr))
+        alle_fachgruppen(), _verplante_eintraege(), alle_felder(g.jahr), alle_raeume(g.jahr))
     return _download(inhalt, "Uebersicht", "csv")
 
 
@@ -335,7 +343,8 @@ def export_kuk_csv(kuk_id):
     """Plan einer Person mit fixen Stunden."""
     kuk = _aus_diesem_jahr(Kuk, kuk_id)
     eintraege = sorted(kuk.eintraege, key=lambda e: (e.tag, e.stunde, e.woche))
-    return _download(export.kuk_csv(eintraege, alle_felder(g.jahr)), kuk.kuerzel, "csv")
+    inhalt = export.kuk_csv(eintraege, alle_felder(g.jahr), alle_raeume(g.jahr))
+    return _download(inhalt, kuk.kuerzel, "csv")
 
 
 @bp.get("/export/auswahl.<any(pdf, xlsx):endung>")
@@ -350,6 +359,7 @@ def export_auswahl(endung):
         alle_fachgruppen=fachgruppen, eintraege=_verplante_eintraege(),
         felder=alle_felder(g.jahr), stand=_standzeile(), kuk_zeile=_kuk_zeile,
         zuege=alle_zuege(g.jahr), praesenz="praesenz" in request.args, praesenz_eintraege=_praesenz_eintraege(),
+        raeume=alle_raeume(g.jahr),
     )
     blaetter = auswahl.fachgruppen + auswahl.kuk + (["Präsenz"] if auswahl.praesenz else [])
     if not (blaetter or auswahl.uebersicht):
@@ -544,6 +554,81 @@ def api_feld():
     return jsonify(_plan())
 
 
+def _raum_ort(daten):
+    """(Fachgruppe, Tag, Stunde, Zug) eines Raumes aus der Eingabe."""
+    if not isinstance(daten, dict):
+        raise Eingabefehler("Ungültige Eingabe.")
+    fg = _fachgruppe(daten)
+    return (fg, *_termin(daten), _zug(daten, fg))
+
+
+def _raum_an(fg, tag, stunde, zug):
+    return db.session.get(Raum, (g.jahr, fg.id, tag, stunde, zug))
+
+
+def _raum_setzen(fg, tag, stunde, zug, raum):
+    zeile = _raum_an(fg, tag, stunde, zug)
+    if zeile and raum:
+        zeile.raum = raum
+    elif zeile:
+        db.session.delete(zeile)
+    elif raum:
+        db.session.add(Raum(schuljahr=g.jahr, fachgruppe_id=fg.id, tag=tag, stunde=stunde,
+                            zug=zug, raum=raum))
+    db.session.flush()
+
+
+def _raum_entfernen(fg, tag, stunde, zug):
+    """Entfernt den Raum samt der anderen Hälfte der Doppelstunde, wenn dort derselbe steht."""
+    zeile = _raum_an(fg, tag, stunde, zug)
+    if zeile is None:
+        return
+    partner = _raum_an(fg, tag, partner_stunde(stunde), zug)
+    if partner and partner.raum.casefold() == zeile.raum.casefold():
+        db.session.delete(partner)
+    db.session.delete(zeile)
+    db.session.flush()
+
+
+def _raum_belegt(raum, tag, stunde):
+    """Feld, in dem der Raum zu diesem Termin schon steht, sonst None."""
+    return next((
+        r for r in db.session.scalars(db.select(Raum).where(
+            Raum.schuljahr == g.jahr, Raum.tag == tag, Raum.stunde == stunde))
+        if r.raum.casefold() == raum.casefold()
+    ), None)
+
+
+@bp.put("/api/raeume")
+def api_raum():
+    """Setzt einen Raum in ein Feld (zweizügig in einen Zug), für die ganze Doppelstunde,
+    wenn er in der anderen Stunde frei ist. Mit "von" zieht er aus einem anderen Feld um,
+    mit leerem Raum wird er entfernt."""
+    daten = _json()
+    fg, tag, stunde, zug = _raum_ort(daten)
+    raum = " ".join(str(daten.get("raum") or "").split())
+    if len(raum) > MAX_RAUM:
+        raise Eingabefehler(f"Ein Raum hat höchstens {MAX_RAUM} Zeichen.")
+    if "von" in daten:
+        _raum_entfernen(*_raum_ort(daten["von"]))
+    if not raum:
+        _raum_entfernen(fg, tag, stunde, zug)
+    else:
+        anderes = _raum_belegt(raum, tag, stunde)
+        if anderes and (anderes.fachgruppe_id, anderes.zug) != (fg.id, zug):
+            gruppe = db.session.get(Fachgruppe, anderes.fachgruppe_id).name
+            if zuege_von(g.jahr, anderes.fachgruppe_id) == 2:
+                gruppe += f" {anderes.zug}"
+            raise Eingabefehler(
+                f"Raum {anderes.raum} ist {TAGE[tag]}, {stunde}. Stunde schon belegt ({gruppe}).", 409)
+        _raum_setzen(fg, tag, stunde, zug, raum)
+        anderes = _raum_belegt(raum, tag, partner_stunde(stunde))
+        if anderes is None or (anderes.fachgruppe_id, anderes.zug) == (fg.id, zug):
+            _raum_setzen(fg, tag, partner_stunde(stunde), zug, raum)
+    _speichern()
+    return jsonify(_plan())
+
+
 @bp.delete("/api/eintraege/<int:eintrag_id>")
 def api_loeschen(eintrag_id):
     e = _geplanter_eintrag(eintrag_id)
@@ -561,6 +646,7 @@ def kuk_plan(kuk_id):
     return render_template(
         "kuk_plan.html", kuk=kuk, tage=TAGE, stunden=STUNDEN, max_text=MAX_TEXT,
         partner_stunde=partner_stunde, stand=_stand(), felder=alle_felder(g.jahr),
+        raeume=alle_raeume(g.jahr), raum_von=raum_von,
         fach_von=fach_von, fach_text=fach_text,
     )
 
@@ -653,7 +739,7 @@ def _kuk_aus_formular(kuk):
 def _einstellungen(**eingabe):
     return render_template(
         "einstellungen.html", kuk_liste=alle_kuk(g.jahr), fachgruppen=alle_fachgruppen(),
-        zuege=alle_zuege(g.jahr),
+        zuege=alle_zuege(g.jahr), abteilungsraeume=abteilungsraeume(g.jahr), max_raum=MAX_RAUM,
         moegliche_jahre=schuljahre.moegliche_jahre(), **eingabe,
     )
 
@@ -745,7 +831,15 @@ def jetzt_sichern():
 
 
 def _einzuegig_machen(fachgruppe):
-    """Alle rücken in Zug a, erst die bisherigen aus a, dann die aus b."""
+    """Alle rücken in Zug a, erst die bisherigen aus a, dann die aus b.
+    Der Raum aus b bleibt nur, wenn a keinen hat."""
+    for r in db.session.scalars(db.select(Raum).where(
+            Raum.schuljahr == g.jahr, Raum.fachgruppe_id == fachgruppe.id, Raum.zug == "b")):
+        a = _raum_an(fachgruppe, r.tag, r.stunde, "a")
+        db.session.delete(r)
+        db.session.flush()
+        if a is None:
+            _raum_setzen(fachgruppe, r.tag, r.stunde, "a", r.raum)
     felder = {}
     for k in alle_kuk(g.jahr):
         for e in k.eintraege:
@@ -777,3 +871,20 @@ def fachgruppen_speichern():
     _speichern()
     flash("Fachgruppen wurden gespeichert.", "success")
     return redirect(url_for("main.einstellungen"))
+
+@bp.post("/einstellungen/raeume")
+def raeume_speichern():
+    """Abteilungsräume des Schuljahres, durch Komma, Semikolon oder Zeilen getrennt.
+    Räume, die schon in Feldern stehen, bleiben dort."""
+    namen = {}
+    for teil in re.split(r"[,;\n]", request.form.get("raeume", "")):
+        name = " ".join(teil.split())
+        if len(name) > MAX_RAUM:
+            raise Eingabefehler(f"{name}: Ein Raum hat höchstens {MAX_RAUM} Zeichen.")
+        if name:
+            namen.setdefault(name.casefold(), name)
+    db.session.execute(db.delete(Abteilungsraum).where(Abteilungsraum.schuljahr == g.jahr))
+    db.session.add_all(Abteilungsraum(schuljahr=g.jahr, name=n) for n in namen.values())
+    db.session.commit()
+    flash(f"{len(namen)} Abteilungsräume wurden gespeichert.", "success")
+    return redirect(url_for("main.einstellungen", _anchor="raeume"))

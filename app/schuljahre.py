@@ -6,7 +6,8 @@ Versionen. Nur die Namen der Fachgruppen gelten für alle.
 from . import models, versionen
 from .extensions import db
 from .models import (
-    Eintrag, Feld, Kuk, Schuljahr, Version, Zuegigkeit, alle_felder, alle_kuk, jahr_name,
+    Abteilungsraum, Eintrag, Feld, Kuk, Raum, Schuljahr, Version, Zuegigkeit, alle_felder, alle_kuk,
+    alle_raeume, jahr_name,
 )
 
 
@@ -49,15 +50,23 @@ def anlegen(jahr, vorlage, mit_plan):
                 for e in k.eintraege
             ]
         db.session.add(neu)
-    # Die Zügigkeit gehört zum Aufbau des Jahres und kommt immer mit.
+    # Zügigkeit und Abteilungsräume gehören zum Aufbau des Jahres und kommen immer mit.
     db.session.add_all(
         Zuegigkeit(schuljahr=jahr, fachgruppe_id=z.fachgruppe_id, zuege=z.zuege)
         for z in db.session.scalars(db.select(Zuegigkeit).where(Zuegigkeit.schuljahr == vorlage))
+    )
+    db.session.add_all(
+        Abteilungsraum(schuljahr=jahr, name=r.name)
+        for r in db.session.scalars(db.select(Abteilungsraum).where(Abteilungsraum.schuljahr == vorlage))
     )
     if mit_plan:
         db.session.add_all(
             Feld(schuljahr=jahr, fachgruppe_id=fg, tag=tag, stunde=stunde, fach=fach)
             for (fg, tag, stunde), fach in alle_felder(vorlage).items()
+        )
+        db.session.add_all(
+            Raum(schuljahr=jahr, fachgruppe_id=fg, tag=tag, stunde=stunde, zug=zug, raum=raum)
+            for (fg, tag, stunde, zug), raum in alle_raeume(vorlage).items()
         )
     versionen.festhalten(jahr, notiz=f"Kopie von {jahr_name(vorlage)}")
 
@@ -66,6 +75,6 @@ def loeschen(jahr):
     db.session.execute(db.delete(Eintrag).where(Eintrag.kuk_id.in_(
         db.select(Kuk.id).where(Kuk.schuljahr == jahr)
     )), execution_options={"synchronize_session": False})
-    for modell in (Kuk, Feld, Version, Zuegigkeit):
+    for modell in (Kuk, Feld, Raum, Abteilungsraum, Version, Zuegigkeit):
         db.session.execute(db.delete(modell).where(modell.schuljahr == jahr))
     db.session.execute(db.delete(Schuljahr).where(Schuljahr.beginn == jahr))
